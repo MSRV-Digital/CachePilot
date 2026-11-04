@@ -134,7 +134,6 @@ fi
 echo "Setting permissions..."
 chmod 600 "$API_KEYS_FILE" 2>/dev/null || true
 chmod 640 /etc/cachepilot/*.yaml 2>/dev/null || true
-[ -d "$BASE_DIR/data/logs" ] && chmod 755 "$BASE_DIR/data/logs"
 [ -d "$BASE_DIR/data/ca" ] && chmod 700 "$BASE_DIR/data/ca"
 [ -d "$BASE_DIR/data/ca" ] && find "$BASE_DIR/data/ca" -type f -name "*.key" -exec chmod 600 {} \; 2>/dev/null || true
 [ -d "$BASE_DIR/data/ca" ] && find "$BASE_DIR/data/ca" -type f -name "*.crt" -exec chmod 644 {} \; 2>/dev/null || true

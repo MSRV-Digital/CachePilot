@@ -25,6 +25,7 @@ export LIB_DIR
 # Source required libraries (these will load paths from config)
 source "${BASE_DIR}/cli/lib/common.sh"
 source "${BASE_DIR}/cli/lib/logger.sh"
+source "${BASE_DIR}/cli/lib/docker.sh"
 source "${BASE_DIR}/cli/lib/health.sh"
 source "${BASE_DIR}/cli/lib/alerts.sh"
 source "${BASE_DIR}/cli/lib/monitoring.sh"
@@ -57,8 +58,9 @@ main() {
     
     # 1. System Health Check
     log_message "Running system health check..."
-    local health_status=$(health_check_system 2>&1)
-    local health_code=$?
+    local health_status
+    local health_code=0
+    health_status=$(health_check_system 2>&1) || health_code=$?
     
     if [ $health_code -eq 0 ]; then
         log_message "✓ System health: HEALTHY"
@@ -79,8 +81,9 @@ main() {
     
     # 2. Certificate Management
     log_message "Checking certificates..."
-    local cert_status=$(health_check_certificates 2>&1)
-    local cert_code=$?
+    local cert_status
+    local cert_code=0
+    cert_status=$(health_check_certificates 2>&1) || cert_code=$?
     
     if [ $cert_code -eq 0 ]; then
         log_message "✓ All certificates valid"
@@ -120,7 +123,10 @@ main() {
     # 5. Automated Backups
     log_message "Running automated backups..."
     backup_init
-    backup_auto_run >> "$LOG_FILE" 2>&1
+    (
+        flock -w 600 9
+        backup_auto_run
+    ) 9>/run/lock/cachepilot.lock >> "$LOG_FILE" 2>&1
     log_message "✓ Automated backups completed"
     
     # 6. Cleanup Tasks
@@ -147,8 +153,9 @@ main() {
     
     # 8. Disk Space Check
     log_message "Checking disk space..."
-    local disk_status=$(health_check_disk_space 2>&1)
-    local disk_code=$?
+    local disk_status
+    local disk_code=0
+    disk_status=$(health_check_disk_space 2>&1) || disk_code=$?
     
     if [ $disk_code -eq 0 ]; then
         log_message "✓ Disk space: OK"

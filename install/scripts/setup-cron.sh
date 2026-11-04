@@ -15,6 +15,7 @@ echo "Setting up cron jobs..."
 BASE_DIR="/opt/cachepilot"
 CRON_FILE="/etc/cron.d/cachepilot"
 MAINTENANCE_SCRIPT="$BASE_DIR/scripts/cron-maintenance.sh"
+LOG_DIR="/var/log/cachepilot"
 
 # Check if maintenance script exists
 if [ ! -f "$MAINTENANCE_SCRIPT" ]; then
@@ -22,8 +23,11 @@ if [ ! -f "$MAINTENANCE_SCRIPT" ]; then
     exit 1
 fi
 
+# Cron does not start a job at all when its log folder is missing
+mkdir -p "$LOG_DIR"
+
 # Make maintenance script executable
-chmod +x "$MAINTENANCE_SCRIPT"
+[ -x "$MAINTENANCE_SCRIPT" ] || chmod +x "$MAINTENANCE_SCRIPT"
 echo -e "${GREEN}✓${NC} Made maintenance script executable"
 
 # Create cron job file
@@ -38,14 +42,14 @@ PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 # Run comprehensive maintenance tasks every 6 hours
 # This includes: health checks, certificate checks/renewal, metric collection,
 # alert management, backups, cleanup tasks, statistics, and monitoring
-0 */6 * * * root $MAINTENANCE_SCRIPT >> $BASE_DIR/data/logs/cron-maintenance.log 2>&1
+0 */6 * * * root $MAINTENANCE_SCRIPT >> $LOG_DIR/cron-maintenance.log 2>&1
 
 # Quick health check every hour (JSON output for monitoring)
-0 * * * * root $BASE_DIR/cli/cachepilot health --json >> $BASE_DIR/data/logs/health-check.log 2>&1
+0 * * * * root $BASE_DIR/cli/cachepilot health --json >> $LOG_DIR/health-check.log 2>&1
 
 # Certificate expiry check daily (2 AM)
 # Note: Certificate renewal is also handled by maintenance script
-0 2 * * * root $BASE_DIR/cli/cachepilot check-certs >> $BASE_DIR/data/logs/cert-check.log 2>&1
+0 2 * * * root $BASE_DIR/cli/cachepilot check-certs >> $LOG_DIR/cert-check.log 2>&1
 EOF
 
 chmod 644 "$CRON_FILE"
