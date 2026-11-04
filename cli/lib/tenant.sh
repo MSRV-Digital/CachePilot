@@ -14,17 +14,23 @@
 # Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 #
 
-if [[ -f "${LIB_DIR}/validator.sh" ]]; then
-    source "${LIB_DIR}/validator.sh"
-fi
+# Removes a half-created tenant, so a retry does not fail with "already exists".
+rollback_failed_create() {
+    local tenant="${CREATE_ROLLBACK_TENANT:-}"
+    [[ -n "$tenant" ]] || return 0
+    CREATE_ROLLBACK_TENANT=""
+    
+    warn "Tenant creation failed, removing: $tenant"
+    (cd "${TENANTS_DIR}/${tenant}" && docker-compose down) >/dev/null 2>&1 || true
+    rm -rf "${TENANTS_DIR:?}/${tenant}"
+}
 
 create_tenant() {
     local tenant="$1"
     local maxmemory="${2:-256}"
     local docker_limit="${3:-}"
     local security_mode="${4:-tls-only}"
-    local custom_password="${5:-}"
-    local persistence_mode="${6:-memory-only}"
+    local persistence_mode="${5:-memory-only}"
     local user="${AUDIT_USER:-${USER:-system}}"
     
     # Handle docker_limit - calculate default or validate
@@ -88,6 +94,10 @@ create_tenant() {
     local password=$(generate_password)
     local tenant_dir="${TENANTS_DIR}/${tenant}"
     
+    # From here on this run owns the folder: any failure removes it again.
+    CREATE_ROLLBACK_TENANT="$tenant"
+    trap rollback_failed_create EXIT
+    
     mkdir -p "${tenant_dir}"/{data,certs,handover}
     
     # Create config.env with new format
@@ -121,6 +131,9 @@ EOF
     if start_container "$tenant"; then
         log "Generating handover package..."
         generate_handover "$tenant"
+        
+        CREATE_ROLLBACK_TENANT=""
+        trap - EXIT
         
         log_audit "$user" "tenant_create" "$tenant" "{\"status\":\"success\",\"security_mode\":\"$security_mode\",\"port_tls\":\"$port_tls\",\"port_plain\":\"$port_plain\"}"
         
@@ -239,7 +252,11 @@ restart_tenant() {
     require_tenant "$tenant"
     
     log "Restarting tenant: $tenant"
-    restart_container "$tenant"
+    if tenant_running "$tenant"; then
+        restart_container "$tenant" || error "Failed to restart tenant: $tenant"
+    else
+        start_container "$tenant" || error "Failed to start tenant: $tenant"
+    fi
     
     log_audit "$user" "tenant_restart" "$tenant" "{\"status\":\"success\"}"
     
@@ -260,34 +277,21 @@ set_memory_limits() {
     
     local tenant_dir="${TENANTS_DIR}/${tenant}"
     
-    source "${tenant_dir}/config.env"
-    
     log "Updating memory limits for tenant: $tenant"
     log "  Redis maxmemory: ${maxmemory}MB"
     log "  Docker limit: ${docker_limit}MB"
+    
+    snapshot_tenant "$tenant" || error "Could not save data, nothing was changed: $tenant"
     
     sed -i "s/^MAXMEMORY=.*/MAXMEMORY=${maxmemory}/" "${tenant_dir}/config.env"
     sed -i "s/^DOCKER_LIMIT=.*/DOCKER_LIMIT=${docker_limit}/" "${tenant_dir}/config.env"
     
     sed -i "s/^maxmemory .*/maxmemory ${maxmemory}mb/" "${tenant_dir}/redis.conf"
     
-    # Use appropriate variables based on security mode
-    local port_tls="${PORT_TLS:-}"
-    local port_plain="${PORT_PLAIN:-}"
-    local security_mode="${SECURITY_MODE:-tls-only}"
+    write_tenant_compose "$tenant"
     
-    # Check if RedisInsight is enabled
-    if [[ -n "${INSIGHT_PORT:-}" ]] && [[ "${INSIGHT_PORT:-0}" != "0" ]]; then
-        # RedisInsight is enabled - use extended docker-compose
-        log "RedisInsight is enabled - preserving configuration..."
-        create_docker_compose_with_insight "$tenant" "$port_tls" "$PASSWORD" "$maxmemory" "$docker_limit" "$INSIGHT_PORT"
-    else
-        # Normal docker-compose without RedisInsight
-        create_docker_compose "$tenant" "$port_tls" "$PASSWORD" "$maxmemory" "$docker_limit" "$security_mode" "$port_plain"
-    fi
-    
-    log "Restarting container..."
-    restart_container "$tenant"
+    log "Recreating container..."
+    recreate_container "$tenant" || error "Failed to apply memory limits: $tenant"
     
     log_audit "$user" "tenant_modify" "$tenant" "{\"action\":\"set_memory_limits\",\"maxmemory\":$maxmemory,\"docker_limit\":$docker_limit}"
     
@@ -307,33 +311,15 @@ rotate_password() {
     
     log "Rotating password for tenant: $tenant"
     
+    snapshot_tenant "$tenant" || error "Could not save data, nothing was changed: $tenant"
+    
     sed -i "s/^PASSWORD=.*/PASSWORD=${new_password}/" "${tenant_dir}/config.env"
     sed -i "s/^requirepass .*/requirepass ${new_password}/" "${tenant_dir}/redis.conf"
     
-    # Use appropriate variables based on security mode
-    local port_tls="${PORT_TLS:-}"
-    local port_plain="${PORT_PLAIN:-}"
-    local security_mode="${SECURITY_MODE:-tls-only}"
+    write_tenant_compose "$tenant"
     
-    # Check if RedisInsight is enabled
-    if [[ -n "${INSIGHT_PORT:-}" ]] && [[ "${INSIGHT_PORT:-0}" != "0" ]]; then
-        # RedisInsight is enabled - use extended docker-compose
-        log "RedisInsight is enabled - preserving configuration..."
-        create_docker_compose_with_insight "$tenant" "$port_tls" "$new_password" "$MAXMEMORY" "$DOCKER_LIMIT" "$INSIGHT_PORT"
-        
-        # Update RedisInsight database with new password after container restart
-        local update_db=true
-    else
-        # Normal docker-compose without RedisInsight
-        create_docker_compose "$tenant" "$port_tls" "$new_password" "$MAXMEMORY" "$DOCKER_LIMIT" "$security_mode" "$port_plain"
-        local update_db=false
-    fi
-    
-    log "Restarting container..."
-    restart_container "$tenant"
-    
-    # RedisInsight will automatically pick up the new password from environment variables
-    # No manual database configuration needed after password rotation
+    log "Recreating container..."
+    recreate_container "$tenant" || error "Failed to apply new password: $tenant"
     
     log "Regenerating handover package..."
     generate_handover "$tenant"
@@ -408,6 +394,8 @@ set_access_mode() {
             ;;
     esac
     
+    snapshot_tenant "$tenant" || error "Could not save data, nothing was changed: $tenant"
+    
     # Update config.env
     sed -i "s/^SECURITY_MODE=.*/SECURITY_MODE=${new_mode}/" "${tenant_dir}/config.env"
     sed -i "s/^PORT_TLS=.*/PORT_TLS=${port_tls}/" "${tenant_dir}/config.env"
@@ -415,32 +403,17 @@ set_access_mode() {
     
     # Regenerate Redis configuration
     log "Updating Redis configuration..."
-    create_redis_config "$tenant" "$PASSWORD" "$MAXMEMORY" "$new_mode"
+    create_redis_config "$tenant" "$PASSWORD" "$MAXMEMORY" "$new_mode" "${PERSISTENCE_MODE:-persistent}"
     
     # Regenerate Docker Compose configuration
     log "Updating Docker Compose configuration..."
+    write_tenant_compose "$tenant"
     
-    # Check if RedisInsight is enabled
-    if [[ -n "${INSIGHT_PORT:-}" ]] && [[ "${INSIGHT_PORT:-0}" != "0" ]]; then
-        # RedisInsight is enabled - use extended docker-compose
-        log "RedisInsight is enabled - preserving configuration..."
-        create_docker_compose_with_insight "$tenant" "$port_tls" "$PASSWORD" "$MAXMEMORY" "$DOCKER_LIMIT" "$INSIGHT_PORT"
-        
-        # Delete RedisInsight database to force re-initialization with new security mode
-        log "Resetting RedisInsight database for new security mode..."
-        local ri_db="${tenant_dir}/redisinsight-data/redisinsight.db"
-        if [[ -f "$ri_db" ]]; then
-            rm -f "$ri_db"
-            log "RedisInsight database reset - will be recreated with new configuration on start"
-        fi
-    else
-        # Normal docker-compose without RedisInsight
-        create_docker_compose "$tenant" "$port_tls" "$PASSWORD" "$MAXMEMORY" "$DOCKER_LIMIT" "$new_mode" "$port_plain"
-    fi
+    # RedisInsight keeps connection details in its database: rebuild it for the new mode
+    rm -f "${tenant_dir}/redisinsight-data/redisinsight.db"
     
-    # Restart container
-    log "Restarting container..."
-    restart_container "$tenant"
+    log "Recreating container..."
+    recreate_container "$tenant" || error "Failed to apply new security mode: $tenant"
     
     # Regenerate handover package
     log "Regenerating handover package..."
@@ -482,71 +455,4 @@ show_logs() {
     require_tenant "$tenant"
     
     docker logs "redis-${tenant}" --tail "$lines" --follow
-}
-
-backup_tenant() {
-    local tenant="$1"
-    local user="${AUDIT_USER:-${USER:-system}}"
-    
-    require_tenant "$tenant"
-    
-    local tenant_dir="${TENANTS_DIR}/${tenant}"
-    local backup_dir="${BACKUPS_DIR}"
-    local timestamp=$(date +%Y%m%d-%H%M%S)
-    local backup_file="${backup_dir}/${tenant}-${timestamp}.tar.gz"
-    
-    mkdir -p "$backup_dir"
-    
-    log "Creating backup for tenant: $tenant"
-    
-    if docker ps --format '{{.Names}}' | grep -q "^redis-${tenant}$"; then
-        docker exec "redis-${tenant}" redis-cli --tls --cacert /certs/ca.crt \
-            --cert /certs/redis.crt --key /certs/redis.key \
-            -a "$(grep PASSWORD "${tenant_dir}/config.env" | cut -d= -f2)" \
-            SAVE 2>&1 | grep -v "Using a password"
-    fi
-    
-    tar -czf "$backup_file" -C "${TENANTS_DIR}" "${tenant}/data" "${tenant}/config.env"
-    
-    local backup_size=$(du -b "$backup_file" | cut -f1)
-    log_audit "$user" "backup_create" "$tenant" "{\"file\":\"$backup_file\",\"size\":$backup_size}"
-    
-    success "Backup created: $backup_file"
-    echo "Size: $(du -h "$backup_file" | cut -f1)"
-}
-
-restore_tenant() {
-    local tenant="$1"
-    local backup_file="$2"
-    local user="${AUDIT_USER:-${USER:-system}}"
-    
-    require_tenant "$tenant"
-    
-    if [[ ! -f "$backup_file" ]]; then
-        error "Backup file not found: $backup_file"
-    fi
-    
-    log_audit "$user" "backup_restore" "$tenant" "{\"file\":\"$backup_file\",\"status\":\"requested\"}"
-    
-    warn "This will overwrite current data for tenant: $tenant"
-    read -p "Type 'yes' to confirm: " confirm
-    
-    if [[ "$confirm" != "yes" ]]; then
-        log_audit "$user" "backup_restore" "$tenant" "{\"file\":\"$backup_file\",\"status\":\"cancelled\"}"
-        log "Aborted"
-        return 0
-    fi
-    
-    log "Stopping tenant..."
-    stop_tenant "$tenant"
-    
-    log "Restoring backup..."
-    tar -xzf "$backup_file" -C "${TENANTS_DIR}"
-    
-    log "Starting tenant..."
-    start_tenant "$tenant"
-    
-    log_audit "$user" "backup_restore" "$tenant" "{\"file\":\"$backup_file\",\"status\":\"success\"}"
-    
-    success "Backup restored for tenant: $tenant"
 }

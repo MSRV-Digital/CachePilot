@@ -318,31 +318,6 @@ log_audit() {
     log_info "audit" "User '$user' performed '$action' on tenant '$tenant'" "$tenant"
 }
 
-log_metric() {
-    local tenant="$1"
-    local metric_name="$2"
-    local value="$3"
-    local unit="${4:-}"
-    
-    [[ "$LOGGER_INITIALIZED" == "false" ]] && log_init
-    
-    local timestamp=$(date -u +"%Y-%m-%dT%H:%M:%S%z")
-    
-    local tenant_esc=$(_logger_escape_json "$tenant")
-    local metric_esc=$(_logger_escape_json "$metric_name")
-    local unit_esc=$(_logger_escape_json "$unit")
-    
-    local metric_json="{\"timestamp\":\"$timestamp\",\"tenant\":\"$tenant_esc\",\"metric\":\"$metric_esc\",\"value\":$value"
-    
-    if [[ -n "$unit" ]]; then
-        metric_json="${metric_json},\"unit\":\"$unit_esc\""
-    fi
-    
-    metric_json="${metric_json}}"
-    
-    _logger_write_file "$metric_json" "$LOGGER_METRICS_FILE"
-}
-
 log_query() {
     local log_type="${1:-main}"
     local filter="${2:-}"
@@ -369,12 +344,6 @@ log_query() {
 log_get_errors() {
     local lines="${1:-50}"
     log_query "main" "\"level\":\"ERROR\"" "$lines"
-}
-
-log_get_audit_trail() {
-    local tenant="$1"
-    local lines="${2:-100}"
-    log_query "audit" "\"tenant\":\"$tenant\"" "$lines"
 }
 
 log_init

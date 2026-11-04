@@ -42,7 +42,18 @@ backup_create() {
     
     log_info "backup" "Creating backup" "$tenant" "{\"type\":\"$backup_type\",\"file\":\"$backup_file\"}"
     
-    if tar -czf "$backup_file" -C "$tenant_dir" . 2>/dev/null; then
+    if ! snapshot_tenant "$tenant"; then
+        log_error "backup" "Could not save Redis data" "$tenant"
+        return 1
+    fi
+    
+    # tar exits with 1 when a file changes while it reads, which only happens to
+    # the RedisInsight database. Anything above 1 is a real failure.
+    local tar_status=0
+    tar -czf "$backup_file" -C "$tenant_dir" . 2>/dev/null || tar_status=$?
+    discard_snapshot "$tenant"
+    
+    if [ "$tar_status" -le 1 ]; then
         local size=$(stat -f%z "$backup_file" 2>/dev/null || stat -c%s "$backup_file" 2>/dev/null)
         log_info "backup" "Backup created successfully" "$tenant" "{\"file\":\"$backup_file\",\"size\":$size}"
         log_audit "system" "backup_created" "$tenant" "{\"file\":\"$backup_file\",\"type\":\"$backup_type\"}"
@@ -58,9 +69,21 @@ backup_create() {
     fi
 }
 
+# Accepts a file name from the backups folder, or a full path.
+backup_path() {
+    if [[ "$1" == /* ]]; then
+        echo "$1"
+    else
+        echo "$BACKUP_DIR/$1"
+    fi
+}
+
+# Replaces the tenant with a backup. The old folder and its data stay until the
+# restored tenant is healthy, and come back if it does not start.
 backup_restore() {
     local tenant="$1"
-    local backup_file="$2"
+    local backup_file
+    backup_file="$(backup_path "$2")"
     
     require_tenant "$tenant"
     
@@ -69,30 +92,62 @@ backup_restore() {
         return 1
     fi
     
-    local tenant_dir="${TENANTS_DIR}/${tenant}"
-    if [ ! -d "$tenant_dir" ]; then
-        log_error "backup" "Tenant not found" "$tenant"
+    local listing
+    if ! listing="$(tar -tzf "$backup_file" 2>/dev/null)"; then
+        log_error "backup" "Backup archive is damaged" "$tenant" "{\"file\":\"$backup_file\"}"
         return 1
     fi
+    if grep -qE '^/|(^|/)\.\.(/|$)' <<< "$listing"; then
+        log_error "backup" "Backup archive has unsafe paths" "$tenant" "{\"file\":\"$backup_file\"}"
+        return 1
+    fi
+    
+    local tenant_dir="${TENANTS_DIR}/${tenant}"
+    local work="$(dirname "$TENANTS_DIR")/.restore-${tenant}-$$"
     
     log_warn "backup" "Starting backup restore" "$tenant" "{\"file\":\"$backup_file\"}"
     
-    local backup_temp="$tenant_dir.backup_$(date +%s)"
-    mv "$tenant_dir" "$backup_temp"
-    
-    mkdir -p "$tenant_dir"
-    
-    if tar -xzf "$backup_file" -C "$tenant_dir" 2>/dev/null; then
-        log_info "backup" "Backup restored successfully" "$tenant"
-        log_audit "system" "backup_restored" "$tenant" "{\"file\":\"$backup_file\"}"
-        rm -rf "$backup_temp"
-        return 0
-    else
-        log_error "backup" "Backup restore failed, rolling back" "$tenant"
-        rm -rf "$tenant_dir"
-        mv "$backup_temp" "$tenant_dir"
+    mkdir -p "$work/new"
+    if ! tar -xzf "$backup_file" -C "$work/new" 2>/dev/null || [ ! -f "$work/new/config.env" ]; then
+        log_error "backup" "Backup could not be unpacked" "$tenant"
+        rm -rf "$work"
         return 1
     fi
+    
+    if ! snapshot_tenant "$tenant" || ! stop_container "$tenant"; then
+        log_error "backup" "Could not stop tenant for restore" "$tenant"
+        rm -rf "$work"
+        return 1
+    fi
+    
+    cd "$work"
+    mv "$tenant_dir" "$work/old"
+    mv "$work/new" "$tenant_dir"
+    write_tenant_compose "$tenant"
+    
+    if start_container "$tenant"; then
+        discard_snapshot "$tenant"
+        cd /
+        rm -rf "$work"
+        log_info "backup" "Backup restored successfully" "$tenant"
+        log_audit "system" "backup_restored" "$tenant" "{\"file\":\"$backup_file\"}"
+        return 0
+    fi
+    
+    log_error "backup" "Restored tenant did not start, rolling back" "$tenant"
+    (cd "$tenant_dir" && docker-compose down) >/dev/null 2>&1 || true
+    cd "$work"
+    mv "$tenant_dir" "$work/failed"
+    mv "$work/old" "$tenant_dir"
+    
+    if start_container "$tenant"; then
+        discard_snapshot "$tenant"
+        cd /
+        rm -rf "$work"
+    else
+        log_error "backup" "Rollback did not start, old data kept in place" "$tenant"
+    fi
+    return 1
 }
 
 backup_list() {
@@ -129,7 +184,8 @@ backup_list() {
 }
 
 backup_verify() {
-    local backup_file="$1"
+    local backup_file
+    backup_file="$(backup_path "$1")"
     
     if [ ! -f "$backup_file" ]; then
         log_error "backup" "Backup file not found for verification" "" "{\"file\":\"$backup_file\"}"
@@ -222,40 +278,6 @@ backup_get_last() {
     fi
 }
 
-backup_health_check() {
-    local tenant="$1"
-    local issues=()
-    
-    local tenant_dir="${TENANTS_DIR}/${tenant}"
-    if [ ! -d "$tenant_dir" ]; then
-        echo "error:tenant_not_found"
-        return 1
-    fi
-    
-    local last_backup=$(backup_get_last "$tenant")
-    if [ "$last_backup" = "never" ]; then
-        issues+=("no_backup_exists")
-    else
-        local backup_age=$(( ($(date +%s) - $(date -d "$last_backup" +%s 2>/dev/null || echo 0)) / 86400 ))
-        if [ $backup_age -gt 7 ]; then
-            issues+=("backup_too_old:${backup_age}_days")
-        fi
-    fi
-    
-    local backup_count=$(ls -1 "$BACKUP_DIR/${tenant}_"*.tar.gz 2>/dev/null | wc -l)
-    if [ $backup_count -eq 0 ]; then
-        issues+=("no_backups_found")
-    fi
-    
-    if [ ${#issues[@]} -eq 0 ]; then
-        echo "healthy"
-        return 0
-    else
-        echo "issues:${issues[*]}"
-        return 1
-    fi
-}
-
 backup_auto_run() {
     log_info "backup" "Running automated backup for all tenants" ""
     
@@ -267,6 +289,7 @@ backup_auto_run() {
         local tenant=$(basename "$tenant_dir")
         
         if [ -f "$tenant_dir/config.env" ]; then
+            unset BACKUP_ENABLED BACKUP_SCHEDULE
             source "$tenant_dir/config.env"
             
             if [ "${BACKUP_ENABLED:-false}" = "true" ]; then
@@ -298,6 +321,7 @@ backup_status_overview() {
             local last_backup="never"
             
             if [ -f "$tenant_dir/config.env" ]; then
+                unset BACKUP_ENABLED BACKUP_SCHEDULE
                 source "$tenant_dir/config.env"
                 enabled="${BACKUP_ENABLED:-false}"
                 schedule="${BACKUP_SCHEDULE:--}"
@@ -329,6 +353,7 @@ backup_status_overview() {
             local last_backup="never"
             
             if [ -f "$tenant_dir/config.env" ]; then
+                unset BACKUP_ENABLED BACKUP_SCHEDULE
                 source "$tenant_dir/config.env"
                 if [ "${BACKUP_ENABLED:-false}" = "true" ]; then
                     enabled="Yes"
@@ -355,6 +380,7 @@ backup_enable_all() {
         local tenant=$(basename "$tenant_dir")
         
         if [ -f "$tenant_dir/config.env" ]; then
+            unset BACKUP_ENABLED BACKUP_SCHEDULE
             source "$tenant_dir/config.env"
             
             if [ "${BACKUP_ENABLED:-false}" != "true" ]; then

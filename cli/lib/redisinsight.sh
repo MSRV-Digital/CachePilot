@@ -67,10 +67,7 @@ enable_redisinsight() {
     log "Creating nginx configuration..."
     create_nginx_config "$tenant" "$insight_port" "$insight_port"
     
-    # Use PORT_TLS if available, otherwise fall back to PORT or PORT_PLAIN
-    local redis_port="${PORT_TLS:-${PORT:-${PORT_PLAIN}}}"
-    
-    create_docker_compose_with_insight "$tenant" "$redis_port" "$PASSWORD" "$MAXMEMORY" "$DOCKER_LIMIT" "$insight_port"
+    write_tenant_compose "$tenant"
     
     log "Starting containers..."
     cd "$tenant_dir"
@@ -97,9 +94,7 @@ enable_redisinsight() {
         echo ""
         echo "Redis Connection Details (for RedisInsight):"
         echo "  Host: redis-${tenant}"
-        echo "  Port: 6379"
         echo "  Password: ${PASSWORD}"
-        echo "  TLS: Enabled"
         echo ""
         success "The Redis database connection is automatically configured in RedisInsight!"
         echo "Simply log in with the credentials above and start working immediately."
@@ -132,133 +127,9 @@ disable_redisinsight() {
     sed -i '/^INSIGHT_USER=/d' "${tenant_dir}/config.env"
     sed -i '/^INSIGHT_PASS=/d' "${tenant_dir}/config.env"
     
-    # Use PORT_TLS if available, otherwise fall back to PORT or PORT_PLAIN
-    local redis_port="${PORT_TLS:-${PORT:-${PORT_PLAIN}}}"
-    
-    create_docker_compose "$tenant" "$redis_port" "$PASSWORD" "$MAXMEMORY" "$DOCKER_LIMIT"
+    write_tenant_compose "$tenant"
     
     success "RedisInsight disabled for tenant: $tenant"
-}
-
-create_docker_compose_with_insight() {
-    local tenant="$1"
-    local port="$2"
-    local password="$3"
-    local maxmemory="${4:-256}"
-    local docker_limit="${5:-512}"
-    local insight_port="${6}"
-    local tenant_dir="${TENANTS_DIR}/${tenant}"
-    
-    # Load tenant config to get security mode
-    local security_mode="tls-only"
-    if [[ -f "${tenant_dir}/config.env" ]]; then
-        source "${tenant_dir}/config.env"
-        security_mode="${SECURITY_MODE:-tls-only}"
-    fi
-    
-    local bind_ip="${INTERNAL_IP}"
-    if [[ "${bind_ip}" == "localhost" ]]; then
-        bind_ip="127.0.0.1"
-    fi
-    
-    local public_ip="${PUBLIC_IP}"
-    if [[ "${public_ip}" == "localhost" ]]; then
-        public_ip="127.0.0.1"
-    fi
-    
-    # Determine if TLS should be used for RedisInsight connection
-    local use_tls="false"
-    if [[ "$security_mode" == "tls-only" ]] || [[ "$security_mode" == "dual-mode" ]]; then
-        use_tls="true"
-    fi
-    
-    # Determine Redis internal port based on security mode
-    # TLS-only and dual-mode: Redis runs on internal port 6380 (TLS)
-    # Plain-only: Redis runs on internal port 6379 (Plain-Text)
-    local redis_internal_port="6379"
-    if [[ "$use_tls" == "true" ]]; then
-        redis_internal_port="6380"
-    fi
-    
-    # Build RedisInsight environment variables based on TLS mode
-    local redisinsight_env=""
-    if [[ "$use_tls" == "true" ]]; then
-        redisinsight_env="      - RITRUSTEDORIGINS=https://${SERVER_URL}:${insight_port}
-      - RI_REDIS_HOST=redis-${tenant}
-      - RI_REDIS_PORT=${redis_internal_port}
-      - RI_REDIS_ALIAS=${tenant}
-      - RI_REDIS_PASSWORD=${password}
-      - RI_REDIS_TLS=true
-      - RI_REDIS_TLS_CA_PATH=/certs/ca.crt
-      - RI_REDIS_TLS_CERT_PATH=/certs/redis.crt
-      - RI_REDIS_TLS_KEY_PATH=/certs/redis.key"
-    else
-        redisinsight_env="      - RITRUSTEDORIGINS=https://${SERVER_URL}:${insight_port}
-      - RI_REDIS_HOST=redis-${tenant}
-      - RI_REDIS_PORT=${redis_internal_port}
-      - RI_REDIS_ALIAS=${tenant}
-      - RI_REDIS_PASSWORD=${password}"
-    fi
-    
-    cat > "${tenant_dir}/docker-compose.yml" << EOF
-
-services:
-  redis:
-    image: redis:7-alpine
-    container_name: redis-${tenant}
-    restart: unless-stopped
-    ports:
-      - "${bind_ip}:${port}:6379"
-    volumes:
-      - ./data:/data
-      - ./certs:/certs:ro
-      - ./redis.conf:/usr/local/etc/redis/redis.conf:ro
-    command: redis-server /usr/local/etc/redis/redis.conf
-    networks:
-      - cachepilot-net
-    mem_limit: ${docker_limit}m
-    healthcheck:
-      test: ["CMD", "redis-cli", "--tls", "--cacert", "/certs/ca.crt", "--cert", "/certs/redis.crt", "--key", "/certs/redis.key", "-a", "${password}", "PING"]
-      interval: 10s
-      timeout: 3s
-      retries: 3
-      start_period: 10s
-
-  redisinsight:
-    image: redis/redisinsight:latest
-    container_name: redisinsight-${tenant}
-    restart: unless-stopped
-    user: "1000:1000"
-    volumes:
-      - ./redisinsight-data:/data
-      - ./certs:/certs:ro
-    networks:
-      - cachepilot-net
-    depends_on:
-      - redis
-    environment:
-${redisinsight_env}
-
-  nginx:
-    image: nginx:alpine
-    container_name: nginx-${tenant}
-    restart: unless-stopped
-    ports:
-      - "${public_ip}:${insight_port}:443"
-      - "${bind_ip}:${insight_port}:443"
-    volumes:
-      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./nginx/ssl:/etc/nginx/ssl:ro
-      - ./nginx/.htpasswd:/etc/nginx/.htpasswd:ro
-    networks:
-      - cachepilot-net
-    depends_on:
-      - redisinsight
-
-networks:
-  cachepilot-net:
-    external: true
-EOF
 }
 
 show_redisinsight_status() {
@@ -292,10 +163,7 @@ show_redisinsight_status() {
         echo ""
         echo "Redis Connection (for RedisInsight):"
         echo "  Host: redis-${tenant}"
-        echo "  Port: 6379"
         echo "  Password: ${PASSWORD}"
-        echo "  TLS: Enabled"
-        echo "  CA Certificate: Available in container at /certs/ca.crt"
     else
         echo -e "Status: ${RED}STOPPED${NC}"
         echo "Port: ${INSIGHT_PORT}"

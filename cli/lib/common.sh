@@ -46,24 +46,6 @@ parse_yaml() {
     }'
 }
 
-ensure_etc_config() {
-    local config_dir="/etc/cachepilot"
-    
-    if [[ ! -d "$config_dir" ]]; then
-        echo "ERROR: Configuration directory not found: $config_dir" >&2
-        echo "Please run the installation script to create the configuration directory." >&2
-        return 1
-    fi
-    
-    if [[ ! -r "$config_dir" ]]; then
-        echo "ERROR: Configuration directory is not readable: $config_dir" >&2
-        echo "Please check directory permissions." >&2
-        return 1
-    fi
-    
-    return 0
-}
-
 load_system_config() {
     local config_file="${CONFIG_FILE:-/etc/cachepilot/system.yaml}"
     
@@ -152,21 +134,6 @@ load_system_config() {
     return 0
 }
 
-get_config_path() {
-    local path_key="$1"
-    echo "${CONFIG_PATHS[$path_key]}"
-}
-
-get_config_network() {
-    local network_key="$1"
-    echo "${CONFIG_NETWORK[$network_key]}"
-}
-
-get_config_default() {
-    local default_key="$1"
-    echo "${CONFIG_DEFAULTS[$default_key]}"
-}
-
 load_paths_from_config() {
     local config_file="${CONFIG_FILE:-/etc/cachepilot/system.yaml}"
     
@@ -187,54 +154,6 @@ load_paths_from_config() {
     export FRONTEND_DIR="${FRONTEND_DIR:-${CONFIG_paths_frontend_dir:-/opt/cachepilot/frontend}}"
     export CONFIG_DIR="${CONFIG_DIR:-${CONFIG_paths_config_dir:-/etc/cachepilot}}"
     export SCRIPTS_DIR="${SCRIPTS_DIR:-${CONFIG_paths_scripts_dir:-/opt/cachepilot/scripts}}"
-    
-    return 0
-}
-
-validate_directory_structure() {
-    local exit_code=0
-    local required_dirs=(
-        "$BASE_DIR:Application base directory"
-        "/etc/cachepilot:Configuration directory"
-        "$TENANTS_DIR:Tenants data directory"
-        "$CA_DIR:Certificate Authority directory"
-        "$BACKUPS_DIR:Backups directory"
-        "$LOGS_DIR:Logs directory"
-    )
-    
-    for dir_info in "${required_dirs[@]}"; do
-        local dir="${dir_info%%:*}"
-        local desc="${dir_info#*:}"
-        
-        if [[ ! -d "$dir" ]]; then
-            echo "WARNING: $desc does not exist: $dir" >&2
-            exit_code=1
-        elif [[ ! -r "$dir" ]] || [[ ! -w "$dir" ]]; then
-            echo "WARNING: $desc is not accessible: $dir" >&2
-            exit_code=1
-        fi
-    done
-    
-    return $exit_code
-}
-
-ensure_directory_permissions() {
-    local user="${1:-root}"
-    local group="${2:-root}"
-    
-    mkdir -p "$TENANTS_DIR" "$CA_DIR" "$BACKUPS_DIR" "$LOGS_DIR" 2>/dev/null || true
-    
-    if command -v chown &>/dev/null; then
-        chown -R "$user:$group" "$TENANTS_DIR" 2>/dev/null || true
-        chown -R "$user:$group" "$CA_DIR" 2>/dev/null || true
-        chown -R "$user:$group" "$BACKUPS_DIR" 2>/dev/null || true
-        chown -R "$user:$group" "$LOGS_DIR" 2>/dev/null || true
-    fi
-    
-    chmod 750 "$TENANTS_DIR" 2>/dev/null || true
-    chmod 750 "$BACKUPS_DIR" 2>/dev/null || true
-    chmod 700 "$CA_DIR" 2>/dev/null || true
-    chmod 755 "$LOGS_DIR" 2>/dev/null || true
     
     return 0
 }
@@ -287,11 +206,18 @@ success() {
     fi
 }
 
+# Rule for new tenants. Same rule as sanitize_tenant_name in the API.
 validate_tenant_name() {
     local tenant="$1"
-    if [[ ! "$tenant" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
-        error "Invalid tenant name. Use lowercase alphanumeric and hyphens only."
+    if [[ ${#tenant} -lt 3 ]] || [[ ${#tenant} -gt 63 ]] ||
+       [[ ! "$tenant" =~ ^[a-z][a-z0-9-]*[a-z0-9]$ ]] || [[ "$tenant" == *--* ]]; then
+        error "Invalid tenant name. Use 3-63 lowercase letters, digits and single hyphens, starting with a letter."
     fi
+    case "$tenant" in
+        test|prod|dev|staging|localhost|redis|admin|root|system)
+            error "Tenant name '$tenant' is reserved"
+            ;;
+    esac
 }
 
 tenant_exists() {
@@ -304,12 +230,6 @@ require_tenant() {
     if ! tenant_exists "$tenant"; then
         error "Tenant '$tenant' does not exist"
     fi
-}
-
-# Legacy function: Returns next available port in TLS range
-# Kept for backward compatibility with existing code
-get_next_port() {
-    get_next_tls_port
 }
 
 # Get next available TLS port from the TLS range (7300-7599 by default)
@@ -405,35 +325,4 @@ format_uptime() {
     else
         echo "${minutes}m"
     fi
-}
-
-init_system() {
-    log "Initializing CachePilot system..."
-    
-    mkdir -p "${BASE_DIR}"
-    mkdir -p "${TENANTS_DIR}"
-    mkdir -p "${CA_DIR}"
-    mkdir -p "${BACKUPS_DIR}"
-    mkdir -p "${LOGS_DIR}"
-    
-    ensure_directory_permissions
-    
-    if [[ ! -f "${CA_DIR}/ca.key" ]]; then
-        log "Generating CA certificate..."
-        generate_ca
-        success "CA certificate generated"
-    else
-        log "CA certificate already exists"
-    fi
-    
-    if ! command -v docker &> /dev/null; then
-        error "Docker is not installed. Please install Docker first."
-    fi
-    
-    if ! docker network inspect cachepilot-net &> /dev/null; then
-        log "Creating Docker network..."
-        docker network create cachepilot-net
-    fi
-    
-    success "System initialized successfully"
 }

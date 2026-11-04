@@ -91,11 +91,11 @@ health_check_system() {
     if [ -d "${TENANTS_DIR}" ]; then
         for tenant_dir in "${TENANTS_DIR}"/*; do
             if [ -d "${tenant_dir}" ]; then
-                ((total_tenants++))
+                total_tenants=$((total_tenants + 1))
                 local tenant_name=$(basename "${tenant_dir}")
                 
                 if docker ps --format '{{.Names}}' | grep -q "^redis-${tenant_name}$"; then
-                    ((running_tenants++))
+                    running_tenants=$((running_tenants + 1))
                     
                     local tenant_health=$(health_check_tenant "${tenant_name}" 2>&1)
                     local tenant_code=$?
@@ -338,71 +338,9 @@ health_check_docker() {
     return 0
 }
 
-health_generate_report() {
-    log_info "health" "Generating comprehensive health report"
-    
-    local timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-    local system_health=$(health_check_system)
-    local tenants_json="["
-    local first=true
-    
-    if [ -d "${TENANTS_DIR}" ]; then
-        for tenant_dir in "${TENANTS_DIR}"/*; do
-            if [ -d "${tenant_dir}" ]; then
-                local tenant_name=$(basename "${tenant_dir}")
-                
-                if [ "$first" = true ]; then
-                    first=false
-                else
-                    tenants_json+=","
-                fi
-                
-                local running="false"
-                if docker ps --format '{{.Names}}' | grep -q "^redis-${tenant_name}$"; then
-                    running="true"
-                fi
-                
-                local health_status="unknown"
-                local health_message=""
-                if [ "${running}" = "true" ]; then
-                    health_message=$(health_check_tenant "${tenant_name}" 2>&1)
-                    if [ $? -eq 0 ]; then
-                        health_status="healthy"
-                    else
-                        health_status="unhealthy"
-                    fi
-                else
-                    health_message="Container not running"
-                    health_status="stopped"
-                fi
-                
-                tenants_json+="{"
-                tenants_json+="\"name\":\"${tenant_name}\","
-                tenants_json+="\"running\":${running},"
-                tenants_json+="\"health_status\":\"${health_status}\","
-                tenants_json+="\"health_message\":\"${health_message//\"/\\\"}\""
-                tenants_json+="}"
-            fi
-        done
-    fi
-    tenants_json+="]"
-    
-    cat <<EOF
-{
-  "report_timestamp": "${timestamp}",
-  "system_health": ${system_health},
-  "tenants": ${tenants_json}
-}
-EOF
-    
-    log_info "health" "Health report generated successfully"
-    return 0
-}
-
 export -f health_init
 export -f health_check_system
 export -f health_check_tenant
 export -f health_check_certificates
 export -f health_check_disk_space
 export -f health_check_docker
-export -f health_generate_report

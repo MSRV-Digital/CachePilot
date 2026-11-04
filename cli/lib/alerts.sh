@@ -102,17 +102,22 @@ alert_create() {
     alert_json+="}"
     
     if [ -f "${ALERTS_HISTORY}" ]; then
-        local existing=$(cat "${ALERTS_HISTORY}")
-        
-        if [ "${existing}" = "[]" ]; then
-            echo "[${alert_json}]" > "${ALERTS_HISTORY}"
-        else
-            local updated="${existing%]}"
-            if [ "${updated: -1}" != "[" ]; then
-                updated="${updated},"
+        # Same lock as resolve_alert in the API
+        (
+            flock 8
+            local existing=$(cat "${ALERTS_HISTORY}")
+            
+            if [ "${existing}" = "[]" ]; then
+                echo "[${alert_json}]" > "${ALERTS_HISTORY}.tmp"
+            else
+                local updated="${existing%]}"
+                if [ "${updated: -1}" != "[" ]; then
+                    updated="${updated},"
+                fi
+                echo "${updated}${alert_json}]" > "${ALERTS_HISTORY}.tmp"
             fi
-            echo "${updated}${alert_json}]" > "${ALERTS_HISTORY}"
-        fi
+            mv "${ALERTS_HISTORY}.tmp" "${ALERTS_HISTORY}"
+        ) 8>"${ALERTS_HISTORY}.lock"
     fi
     
     log_warn "alerts" "Alert created: ${title}" "${tenant}" "{\"alert_id\":\"${alert_id}\",\"severity\":\"${severity}\"}"
@@ -221,62 +226,6 @@ alert_send_webhook() {
     else
         log_warn "alerts" "curl command not available, cannot send webhook"
         return 1
-    fi
-}
-
-alert_resolve() {
-    local alert_id="$1"
-    
-    if [ -z "${alert_id}" ]; then
-        log_error "alerts" "Alert ID required"
-        return 1
-    fi
-    
-    if [ ! -f "${ALERTS_HISTORY}" ]; then
-        log_error "alerts" "Alert history not found"
-        return 1
-    fi
-    
-    if ! grep -q "\"id\":\"${alert_id}\"" "${ALERTS_HISTORY}"; then
-        log_error "alerts" "Alert not found: ${alert_id}"
-        return 1
-    fi
-    
-    local timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-    local temp_file="${ALERTS_HISTORY}.tmp"
-    
-    python3 -c "
-import json
-import sys
-
-try:
-    with open('${ALERTS_HISTORY}', 'r') as f:
-        alerts = json.load(f)
-    
-    for alert in alerts:
-        if alert['id'] == '${alert_id}':
-            alert['resolved'] = True
-            alert['resolved_at'] = '${timestamp}'
-            break
-    
-    with open('${temp_file}', 'w') as f:
-        json.dump(alerts, f, indent=2)
-    
-    sys.exit(0)
-except Exception as e:
-    print(f'Error: {e}', file=sys.stderr)
-    sys.exit(1)
-" 2>/dev/null
-    
-    if [ $? -eq 0 ]; then
-        mv "${temp_file}" "${ALERTS_HISTORY}"
-        log_info "alerts" "Alert resolved" "" "{\"alert_id\":\"${alert_id}\"}"
-        return 0
-    else
-        sed -i.bak "s/\"id\":\"${alert_id}\",\"severity\":\([^,]*\),\"title\":\([^,]*\),\"message\":\([^,]*\),\"timestamp\":\([^,]*\),\"resolved\":false,\"resolved_at\":null/\"id\":\"${alert_id}\",\"severity\":\1,\"title\":\2,\"message\":\3,\"timestamp\":\4,\"resolved\":true,\"resolved_at\":\"${timestamp}\"/g" "${ALERTS_HISTORY}"
-        
-        log_info "alerts" "Alert resolved (fallback method)" "" "{\"alert_id\":\"${alert_id}\"}"
-        return 0
     fi
 }
 
@@ -427,7 +376,6 @@ export -f alert_init
 export -f alert_create
 export -f alert_send_email
 export -f alert_send_webhook
-export -f alert_resolve
 export -f alert_list
 export -f alert_get
 export -f alert_cleanup

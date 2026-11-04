@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+#
+# CachePilot - Apply the corrected Docker config to existing tenants
+#
+# Older versions wrote wrong ports and a wrong health check for tenants with
+# RedisInsight. This rewrites docker-compose.yml and recreates only the redis
+# container. RedisInsight and nginx keep running on their current images.
+#
+# Usage: migrate-compose-v2.sh [--reissue-cert] <tenant> [tenant...]
+#   --reissue-cert  also issue a certificate that lists the internal IP
+#
+# Data is saved first. The script stops before changing anything if saving
+# fails, and puts the old config back if the new container does not come up.
+#
+
+set -euo pipefail
+
+BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+LIB_DIR="${BASE_DIR}/cli/lib"
+export LIB_DIR
+
+source "${LIB_DIR}/common.sh"
+source "${LIB_DIR}/docker.sh"
+source "${LIB_DIR}/certs.sh"
+
+reissue_cert=false
+if [[ "${1:-}" == "--reissue-cert" ]]; then
+    reissue_cert=true
+    shift
+fi
+
+[[ $# -ge 1 ]] || error "Usage: migrate-compose-v2.sh [--reissue-cert] <tenant> [tenant...]"
+
+migrate_tenant() {
+    local tenant="$1"
+    local tenant_dir="${TENANTS_DIR}/${tenant}"
+    local compose="${tenant_dir}/docker-compose.yml"
+    local saved_compose="${compose}.pre-migration"
+    local saved_dump="${tenant_dir}/dump.pre-migration.rdb"
+    
+    require_tenant "$tenant"
+    
+    if ! tenant_running "$tenant"; then
+        write_tenant_compose "$tenant"
+        log "Tenant is stopped, config rewritten: $tenant"
+        return 0
+    fi
+    
+    local keys_before
+    keys_before="$(redis_exec "$tenant" DBSIZE)"
+    
+    snapshot_tenant "$tenant" || error "Could not save data, nothing was changed: $tenant"
+    cp -p "${tenant_dir}/data/dump.rdb" "$saved_dump"
+    cp -p "$compose" "$saved_compose"
+    
+    write_tenant_compose "$tenant"
+    if [[ "$reissue_cert" == "true" ]]; then
+        generate_tenant_cert "$tenant"
+    fi
+    
+    if ! recreate_container "$tenant" --no-deps redis; then
+        warn "New container failed, restoring old config: $tenant"
+        cp -p "$saved_compose" "$compose"
+        (cd "$tenant_dir" && docker-compose up -d --force-recreate --no-deps redis)
+        error "Migration failed: $tenant. Data copy kept at $saved_dump"
+    fi
+    
+    local keys_after
+    keys_after="$(redis_exec "$tenant" DBSIZE)"
+    if [[ "$keys_after" -lt "$keys_before" ]]; then
+        error "Key count fell from $keys_before to $keys_after: $tenant. Data copy kept at $saved_dump"
+    fi
+    
+    rm -f "$saved_dump" "$saved_compose"
+    success "Migrated $tenant: $keys_before keys before, $keys_after after"
+}
+
+for tenant in "$@"; do
+    migrate_tenant "$tenant"
+done

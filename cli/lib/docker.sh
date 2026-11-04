@@ -14,6 +14,8 @@
 # Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 #
 
+# Writes docker-compose.yml. This is the only place that decides ports and the
+# health check, so RedisInsight can never get a different network setup.
 create_docker_compose() {
     local tenant="$1"
     local port_tls="$2"
@@ -22,6 +24,7 @@ create_docker_compose() {
     local docker_limit="${5:-512}"
     local security_mode="${6:-tls-only}"
     local port_plain="${7:-}"
+    local insight_port="${8:-0}"
     local tenant_dir="${TENANTS_DIR}/${tenant}"
     
     local bind_ip="${INTERNAL_IP}"
@@ -50,12 +53,8 @@ create_docker_compose() {
     # Build health check command based on security mode
     local healthcheck_cmd=""
     case "$security_mode" in
-        "tls-only")
-            # TLS only: Connect to TLS port 6380
-            healthcheck_cmd='["CMD", "redis-cli", "-p", "6380", "--tls", "--cacert", "/certs/ca.crt", "--cert", "/certs/redis.crt", "--key", "/certs/redis.key", "-a", "'"${password}"'", "PING"]'
-            ;;
-        "dual-mode")
-            # Dual mode: Use TLS port 6380 for health check
+        "tls-only"|"dual-mode")
+            # Connect to TLS port 6380
             healthcheck_cmd='["CMD", "redis-cli", "-p", "6380", "--tls", "--cacert", "/certs/ca.crt", "--cert", "/certs/redis.crt", "--key", "/certs/redis.key", "-a", "'"${password}"'", "PING"]'
             ;;
         "plain-only")
@@ -87,11 +86,95 @@ ${port_mappings}
       timeout: 3s
       retries: 3
       start_period: 10s
+EOF
+    
+    if [[ "$insight_port" != "0" ]]; then
+        compose_insight_services "$tenant" "$password" "$security_mode" "$insight_port" "$bind_ip" \
+            >> "${tenant_dir}/docker-compose.yml"
+    fi
+    
+    cat >> "${tenant_dir}/docker-compose.yml" << EOF
 
 networks:
   cachepilot-net:
     external: true
 EOF
+}
+
+# Prints the RedisInsight and nginx services for docker-compose.yml.
+compose_insight_services() {
+    local tenant="$1"
+    local password="$2"
+    local security_mode="$3"
+    local insight_port="$4"
+    local bind_ip="$5"
+    
+    local public_ip="${PUBLIC_IP}"
+    if [[ "${public_ip}" == "localhost" ]]; then
+        public_ip="127.0.0.1"
+    fi
+    
+    local redisinsight_env="      - RITRUSTEDORIGINS=https://${SERVER_URL}:${insight_port}
+      - RI_REDIS_HOST=redis-${tenant}
+      - RI_REDIS_ALIAS=${tenant}
+      - RI_REDIS_PASSWORD=${password}"
+    
+    if [[ "$security_mode" == "plain-only" ]]; then
+        redisinsight_env+="
+      - RI_REDIS_PORT=6379"
+    else
+        redisinsight_env+="
+      - RI_REDIS_PORT=6380
+      - RI_REDIS_TLS=true
+      - RI_REDIS_TLS_CA_PATH=/certs/ca.crt
+      - RI_REDIS_TLS_CERT_PATH=/certs/redis.crt
+      - RI_REDIS_TLS_KEY_PATH=/certs/redis.key"
+    fi
+    
+    cat << EOF
+
+  redisinsight:
+    image: redis/redisinsight:latest
+    container_name: redisinsight-${tenant}
+    restart: unless-stopped
+    user: "1000:1000"
+    volumes:
+      - ./redisinsight-data:/data
+      - ./certs:/certs:ro
+    networks:
+      - cachepilot-net
+    depends_on:
+      - redis
+    environment:
+${redisinsight_env}
+
+  nginx:
+    image: nginx:alpine
+    container_name: nginx-${tenant}
+    restart: unless-stopped
+    ports:
+      - "${public_ip}:${insight_port}:443"
+      - "${bind_ip}:${insight_port}:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+      - ./nginx/.htpasswd:/etc/nginx/.htpasswd:ro
+    networks:
+      - cachepilot-net
+    depends_on:
+      - redisinsight
+EOF
+}
+
+# Rewrites docker-compose.yml from the values in config.env.
+write_tenant_compose() {
+    local tenant="$1"
+    
+    unset INSIGHT_PORT INSIGHT_USER INSIGHT_PASS
+    source "${TENANTS_DIR}/${tenant}/config.env"
+    
+    create_docker_compose "$tenant" "${PORT_TLS:-${PORT:-}}" "$PASSWORD" "$MAXMEMORY" \
+        "$DOCKER_LIMIT" "${SECURITY_MODE:-tls-only}" "${PORT_PLAIN:-}" "${INSIGHT_PORT:-0}"
 }
 
 create_redis_config() {
@@ -243,28 +326,85 @@ latency-monitor-threshold 100
 EOF
 }
 
-start_container() {
+# Prints the last value of a key in config.env without touching shell variables.
+tenant_value() {
+    grep "^$2=" "${TENANTS_DIR}/$1/config.env" | tail -1 | cut -d= -f2-
+}
+
+tenant_running() {
+    docker ps --format '{{.Names}}' | grep -qx "redis-$1"
+}
+
+# Runs redis-cli inside the tenant container, using the port of its mode.
+redis_exec() {
     local tenant="$1"
-    local tenant_dir="${TENANTS_DIR}/${tenant}"
+    shift
     
-    cd "$tenant_dir"
-    docker-compose up -d --remove-orphans 2>&1 | grep -v "Found orphan containers"
+    local args=(-p 6380 --tls --cacert /certs/ca.crt --cert /certs/redis.crt --key /certs/redis.key)
+    if [[ "$(tenant_value "$tenant" SECURITY_MODE)" == "plain-only" ]]; then
+        args=(-p 6379)
+    fi
     
-    log "Waiting for container to be healthy..."
-    local max_wait=60
+    REDISCLI_AUTH="$(tenant_value "$tenant" PASSWORD)" \
+        docker exec -e REDISCLI_AUTH "redis-${tenant}" redis-cli "${args[@]}" "$@"
+}
+
+# Writes the data of a running tenant to data/dump.rdb. Redis loads that file at
+# start, so memory-only tenants keep their data across a recreate.
+snapshot_tenant() {
+    local tenant="$1"
+    
+    tenant_running "$tenant" || return 0
+    
+    local output
+    output="$(redis_exec "$tenant" SAVE 2>&1)" || true
+    if [[ "$output" != *OK* ]] || [[ ! -s "${TENANTS_DIR}/${tenant}/data/dump.rdb" ]]; then
+        warn "Could not save data of tenant: $tenant"
+        return 1
+    fi
+}
+
+# Memory-only tenants must not reload an old snapshot at a later restart.
+discard_snapshot() {
+    local tenant="$1"
+    
+    if grep -q '^save ""' "${TENANTS_DIR}/${tenant}/redis.conf"; then
+        rm -f "${TENANTS_DIR}/${tenant}/data/dump.rdb"
+    fi
+}
+
+wait_healthy() {
+    local tenant="$1"
+    local max_wait="${2:-60}"
     local waited=0
     
     while [[ $waited -lt $max_wait ]]; do
-        if docker inspect "redis-${tenant}" --format='{{.State.Health.Status}}' 2>/dev/null | grep -q "healthy"; then
-            success "Container is healthy"
+        if docker inspect "redis-${tenant}" --format='{{.State.Health.Status}}' 2>/dev/null | grep -qx "healthy"; then
             return 0
         fi
         sleep 1
-        ((waited++))
+        waited=$((waited + 1))
     done
     
     warn "Container did not become healthy within ${max_wait}s"
     return 1
+}
+
+start_container() {
+    local tenant="$1"
+    local tenant_dir="${TENANTS_DIR}/${tenant}"
+    local output
+    
+    cd "$tenant_dir"
+    if ! output="$(docker-compose up -d --remove-orphans 2>&1)"; then
+        echo "$output" >&2
+        warn "Could not start containers of tenant: $tenant"
+        return 1
+    fi
+    
+    log "Waiting for container to be healthy..."
+    wait_healthy "$tenant" || return 1
+    success "Container is healthy"
 }
 
 stop_container() {
@@ -275,12 +415,30 @@ stop_container() {
     docker-compose down
 }
 
+# Applies a changed docker-compose.yml or redis.conf to a running tenant. Call
+# snapshot_tenant first, while the old password still works. Extra arguments go
+# to docker-compose, for example "--no-deps redis". A snapshot stays in place if
+# the container does not become healthy, so nothing is lost.
+recreate_container() {
+    local tenant="$1"
+    shift
+    
+    if ! tenant_running "$tenant"; then
+        log "Tenant is stopped, new settings apply at next start: $tenant"
+        return 0
+    fi
+    
+    cd "${TENANTS_DIR}/${tenant}"
+    docker-compose up -d --force-recreate "$@" || return 1
+    wait_healthy "$tenant" || return 1
+    discard_snapshot "$tenant"
+}
+
 restart_container() {
     local tenant="$1"
-    local tenant_dir="${TENANTS_DIR}/${tenant}"
     
-    cd "$tenant_dir"
-    docker-compose restart
+    snapshot_tenant "$tenant" || return 1
+    recreate_container "$tenant"
 }
 
 update_all_instances() {
@@ -293,41 +451,24 @@ update_all_instances() {
     local failed=0
     
     for tenant_dir in "${TENANTS_DIR}"/*; do
-        if [[ -d "$tenant_dir" ]]; then
-            local tenant=$(basename "$tenant_dir")
-            
-            if docker ps --format '{{.Names}}' | grep -q "^redis-${tenant}$"; then
-                log "Updating tenant: $tenant"
-                
-                cd "$tenant_dir"
-                if docker-compose up -d --force-recreate; then
-                    log "Waiting for health check..."
-                    
-                    local count=0
-                    until docker inspect "redis-${tenant}" --format='{{.State.Health.Status}}' 2>/dev/null | grep -q "healthy" || [ $count -eq 60 ]; do
-                        sleep 1
-                        ((count++))
-                    done
-                    
-                    if docker inspect "redis-${tenant}" --format='{{.State.Health.Status}}' 2>/dev/null | grep -q "healthy"; then
-                        success "Updated: $tenant"
-                        ((updated++))
-                    else
-                        warn "Health check failed for: $tenant (timeout after 60s)"
-                        ((failed++))
-                    fi
-                else
-                    warn "Failed to update: $tenant"
-                    ((failed++))
-                fi
-                
-                sleep 2
-            fi
+        [[ -d "$tenant_dir" ]] || continue
+        local tenant=$(basename "$tenant_dir")
+        tenant_running "$tenant" || continue
+        
+        log "Updating tenant: $tenant"
+        if restart_container "$tenant"; then
+            success "Updated: $tenant"
+            updated=$((updated + 1))
+        else
+            warn "Failed to update: $tenant"
+            failed=$((failed + 1))
         fi
+        sleep 2
     done
     
     echo ""
     success "Update complete: $updated successful, $failed failed"
+    [[ $failed -eq 0 ]]
 }
 
 get_container_stats() {

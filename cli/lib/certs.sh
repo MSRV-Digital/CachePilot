@@ -52,11 +52,18 @@ generate_tenant_cert() {
     openssl req -new -key "$key" -out "$csr" \
         -subj "/C=DE/ST=Bavaria/L=Munich/O=MSRV Digital/CN=${tenant}.redis"
     
+    # Handover files tell clients to connect to the internal IP and verify the
+    # name, so the certificate has to list that address.
+    local alt_names="DNS:${tenant}.redis,DNS:localhost,IP:127.0.0.1"
+    if [[ "${INTERNAL_IP:-}" =~ ^[0-9.]+$ ]]; then
+        alt_names+=",IP:${INTERNAL_IP}"
+    fi
+    
     cat > "${certs_dir}/ext.cnf" << EOF
 basicConstraints=CA:FALSE
 subjectKeyIdentifier=hash
 authorityKeyIdentifier=keyid,issuer
-subjectAltName=DNS:${tenant}.redis,DNS:localhost,IP:127.0.0.1
+subjectAltName=${alt_names}
 EOF
     
     openssl x509 -req -in "$csr" -CA "$ca_cert" -CAkey "$ca_key" \
@@ -99,10 +106,8 @@ renew_tenant_cert() {
         log "Renewing certificate for tenant: $tenant (expires in $days_left days)"
         generate_tenant_cert "$tenant"
         
-        if docker ps --format '{{.Names}}' | grep -q "^redis-${tenant}$"; then
-            log "Restarting container to apply new certificate..."
-            docker restart "redis-${tenant}"
-        fi
+        log "Recreating container to apply new certificate..."
+        restart_container "$tenant" || warn "New certificate not applied yet: $tenant"
         
         generate_handover "$tenant"
         success "Certificate renewed for tenant: $tenant"
@@ -123,7 +128,7 @@ renew_all_certs() {
             
             if [[ $days_left -lt 30 ]]; then
                 renew_tenant_cert "$tenant"
-                ((renewed++))
+                renewed=$((renewed + 1))
             fi
         fi
     done

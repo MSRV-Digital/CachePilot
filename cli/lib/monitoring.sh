@@ -322,104 +322,6 @@ show_global_stats() {
     echo ""
 }
 
-get_tenant_status_json() {
-    local tenant="$1"
-    
-    if [ -z "${tenant}" ]; then
-        echo '{"error":"Tenant name required"}'
-        return 1
-    fi
-    
-    local tenant_dir="${TENANTS_DIR}/${tenant}"
-    if [ ! -d "${tenant_dir}" ]; then
-        echo '{"error":"Tenant not found"}'
-        return 1
-    fi
-    
-    source "${tenant_dir}/config.env"
-    
-    local running="false"
-    local status="stopped"
-    
-    if docker ps --format '{{.Names}}' | grep -q "^redis-${tenant}$"; then
-        running="true"
-        status="running"
-    fi
-    
-    local json="{"
-    json+="\"tenant\":\"${tenant}\","
-    json+="\"port\":${PORT},"
-    json+="\"status\":\"${status}\","
-    json+="\"running\":${running},"
-    json+="\"created\":\"${CREATED}\","
-    json+="\"maxmemory\":${MAXMEMORY:-256},"
-    json+="\"docker_limit\":${DOCKER_LIMIT:-512},"
-    json+="\"insight_enabled\":$([ "${INSIGHT_PORT:-0}" != "0" ] && echo "true" || echo "false"),"
-    json+="\"insight_port\":${INSIGHT_PORT:-0}"
-    
-    if [ "${running}" = "true" ]; then
-        local info=$(get_redis_info "${tenant}")
-        if [ -n "${info}" ]; then
-            local uptime=$(echo "${info}" | grep "^uptime_in_seconds:" | cut -d: -f2 | tr -d '\r')
-            local clients=$(echo "${info}" | grep "^connected_clients:" | cut -d: -f2 | tr -d '\r')
-            local used_memory=$(echo "${info}" | grep "^used_memory:" | cut -d: -f2 | tr -d '\r')
-            local used_memory_peak=$(echo "${info}" | grep "^used_memory_peak:" | cut -d: -f2 | tr -d '\r')
-            local total_commands=$(echo "${info}" | grep "^total_commands_processed:" | cut -d: -f2 | tr -d '\r')
-            local keyspace_hits=$(echo "${info}" | grep "^keyspace_hits:" | cut -d: -f2 | tr -d '\r')
-            local keyspace_misses=$(echo "${info}" | grep "^keyspace_misses:" | cut -d: -f2 | tr -d '\r')
-            local evicted_keys=$(echo "${info}" | grep "^evicted_keys:" | cut -d: -f2 | tr -d '\r')
-            local expired_keys=$(echo "${info}" | grep "^expired_keys:" | cut -d: -f2 | tr -d '\r')
-            local keys=$(echo "${info}" | grep "^db0:" | grep -oP 'keys=\K[0-9]+' || echo "0")
-            
-            json+=",\"uptime_seconds\":${uptime:-0}"
-            json+=",\"connected_clients\":${clients:-0}"
-            json+=",\"memory_used\":${used_memory:-0}"
-            json+=",\"memory_peak\":${used_memory_peak:-0}"
-            json+=",\"total_keys\":${keys}"
-            json+=",\"total_commands\":${total_commands:-0}"
-            json+=",\"keyspace_hits\":${keyspace_hits:-0}"
-            json+=",\"keyspace_misses\":${keyspace_misses:-0}"
-            json+=",\"evicted_keys\":${evicted_keys:-0}"
-            json+=",\"expired_keys\":${expired_keys:-0}"
-            
-            if [ ${keyspace_hits:-0} -gt 0 ] || [ ${keyspace_misses:-0} -gt 0 ]; then
-                local total=$((keyspace_hits + keyspace_misses))
-                local hit_rate=$(awk "BEGIN {printf \"%.4f\", ($keyspace_hits / $total)}")
-                json+=",\"hit_rate\":${hit_rate}"
-            else
-                json+=",\"hit_rate\":null"
-            fi
-        fi
-    fi
-    
-    json+="}"
-    echo "${json}"
-    return 0
-}
-
-list_all_tenants_json() {
-    local json="["
-    local first=true
-    
-    for tenant_dir in "${TENANTS_DIR}"/*; do
-        if [ -d "${tenant_dir}" ]; then
-            local tenant=$(basename "${tenant_dir}")
-            
-            if [ "$first" = true ]; then
-                first=false
-            else
-                json+=","
-            fi
-            
-            json+=$(get_tenant_status_json "${tenant}")
-        fi
-    done
-    
-    json+="]"
-    echo "${json}"
-    return 0
-}
-
 show_global_stats_json() {
     local total_tenants=0
     local running_tenants=0
@@ -431,7 +333,7 @@ show_global_stats_json() {
     # Count total tenants quickly from directory
     for tenant_dir in "${TENANTS_DIR}"/*; do
         if [ -d "${tenant_dir}" ]; then
-            ((total_tenants++))
+            total_tenants=$((total_tenants + 1))
         fi
     done
     
@@ -543,9 +445,9 @@ collect_all_metrics() {
             local tenant=$(basename "${tenant_dir}")
             
             if collect_tenant_metrics "${tenant}"; then
-                ((collected++))
+                collected=$((collected + 1))
             else
-                ((failed++))
+                failed=$((failed + 1))
             fi
         fi
     done
@@ -593,20 +495,6 @@ check_tenant_thresholds() {
     return 0
 }
 
-get_metric_trend() {
-    local tenant="$1"
-    local metric="$2"
-    local hours="${3:-24}"
-    
-    if [ -z "${tenant}" ] || [ -z "${metric}" ]; then
-        echo '{"error":"Tenant and metric name required"}'
-        return 1
-    fi
-    
-    echo "[]"
-    return 0
-}
-
 cleanup_old_metrics() {
     local days_to_keep="${1:-7}"
     
@@ -626,7 +514,7 @@ cleanup_old_metrics() {
             
             if [ -n "${file_date}" ] && [ "${file_date}" \< "${cutoff_date}" ]; then
                 rm -f "${metrics_file}"
-                ((deleted++))
+                deleted=$((deleted + 1))
             fi
         fi
     done
@@ -639,11 +527,8 @@ export -f get_redis_info
 export -f show_tenant_status
 export -f list_all_tenants
 export -f show_global_stats
-export -f get_tenant_status_json
-export -f list_all_tenants_json
 export -f show_global_stats_json
 export -f collect_tenant_metrics
 export -f collect_all_metrics
 export -f check_tenant_thresholds
-export -f get_metric_trend
 export -f cleanup_old_metrics
