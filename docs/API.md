@@ -204,11 +204,14 @@ POST /api/v1/tenants
   "tenant_name": "newclient",
   "maxmemory_mb": 256,
   "docker_limit_mb": 512,
-  "password": "optional-custom-password",
   "security_mode": "tls-only",
   "persistence_mode": "memory-only"
 }
 ```
+
+Passwords are always generated. Sending a `password` field returns 422.
+
+Rules for new names: 3-63 lowercase letters, digits and single hyphens, starting with a letter and ending with a letter or digit. Reserved names are refused.
 
 **Security Modes (v2.2+):**
 - `tls-only`: Default, requires CA certificate (most secure)
@@ -217,7 +220,8 @@ POST /api/v1/tenants
 
 **Persistence Modes (v2.2+):**
 - `memory-only`: Pure in-memory, no disk writes, 1-5ms latency (default, recommended)
-  - Data lost on restart - use on-demand backups if needed
+  - Data survives `restart` and config changes, which save and reload it. It is lost on `stop` or a crash.
+  - Backups contain a snapshot of the data
   - Ideal for caches and ephemeral data
 - `persistent`: Traditional RDB + AOF persistence, 100-200ms latency
   - Data survives container restarts
@@ -551,11 +555,7 @@ GET /api/v1/monitoring/stats
     "running": 4,
     "stopped_tenants": 1,
     "stopped": 1,
-    "total_memory_used": 536870912,
-    "total_memory_limit": 0,
-    "total_connections": 0,
-    "total_clients": 0,
-    "total_keys": 0
+    "total_memory_used": 536870912
   }
 }
 ```
@@ -713,7 +713,7 @@ POST /api/v1/system/restore
 
 #### Verify Backup
 ```http
-POST /api/v1/system/verify-backup?backup_file=/path/to/backup.tar.gz
+POST /api/v1/system/verify-backup?backup_file=client1_20260101_120000.tar.gz
 ```
 
 **Response:**
@@ -938,6 +938,8 @@ print(response.json())
 ## Interactive Documentation
 
 FastAPI provides interactive API documentation (available when debug mode is enabled):
+
+Only available with `debug: true` in `api.yaml`, from the server itself:
 
 - Swagger UI: http://localhost:8000/api/docs
 - ReDoc: http://localhost:8000/api/redoc

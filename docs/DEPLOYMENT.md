@@ -232,7 +232,7 @@ cors:
 
 ```bash
 # Rotate password for a tenant
-cachepilot rotate-password <tenant>
+cachepilot rotate <tenant>
 
 # Passwords are automatically generated with 24 characters
 # Mixed case, numbers, and symbols
@@ -354,7 +354,7 @@ BACKUP_MAX_COUNT=50
 
 ```bash
 cachepilot list-backups <tenant>
-cachepilot verify-backup /var/cachepilot/backups/<tenant>/<file>
+cachepilot verify-backup <file>
 ```
 
 ## Maintenance

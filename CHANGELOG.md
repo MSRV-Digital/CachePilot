@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Command injection in backups**: A tenant name reached a Bash script as root. Backups now run through the checked CLI path.
+- **Restore could touch any path**: Tenant names and backup files are now checked, only a tenant's own backups can be restored, and archives with unsafe paths are refused.
+- **API exposure**: The API listens on `127.0.0.1` only, and API docs are off unless `debug: true`.
+- **Rate limit**: The client address now comes from `X-Real-IP` set by local nginx, because `X-Forwarded-For` can be invented by the client. Failed logins log the real address.
+
+### Fixed
+- **Maintenance never ran**: Cron jobs logged to a missing folder, so no backup, renewal, or metric job started. Logs now go to `/var/log/cachepilot`.
+- **Maintenance always reported healthy**: Exit codes of the checks were lost, so alerts could not fire.
+- **Maintenance could stop on cleanup, `update all` stopped after one tenant, renewal stopped after one certificate**: `((n++))` ends a script under `set -e` when `n` is 0.
+- **RedisInsight broke tenant networking**: Enabling it wrote fixed ports and a TLS health check whatever the mode was. There is now one compose writer. Run `install/scripts/migrate-compose-v2.sh <tenant>` for tenants with RedisInsight.
+- **Security mode change switched off persistence**.
+- **Config changes did not reach containers**: `docker-compose restart` ignores a changed file. Containers are now recreated.
+- **Memory-only data lost on restart, rotation, config change, renewal and update**: Data is saved and reloaded around every recreate.
+- **`unhealthy` counted as healthy**.
+- **Backups had no Redis data**: Backups now save Redis first. `backup-disable` is respected.
+- **Restore could lose data**: It now unpacks first, keeps the old tenant until the new one is healthy, and rolls back if it fails.
+- **TLS handover settings failed the hostname check**: Certificates now list the internal IP.
+- **Failed tenant creation left a broken tenant behind**.
+- **API**: `PATCH /tenants/{name}` works and needs both limits. `rotate-password` returns the password. Metrics are read from dated files. `verify-backup` accepts a file name. Long requests no longer block others. Parallel changes are serialized with a lock. `resolve` on alerts is atomic.
+- **Frontend**: The login check now refuses wrong keys. The Health page no longer shows fixed zeros, and shows memory in the right unit.
+
+### Changed
+- `cachepilot new` has no password argument, so persistence is now the fifth argument. Passwords are always generated.
+- New tenant names follow one rule in the CLI and API. Existing tenants keep working.
+- `/monitoring/stats` no longer returns `total_clients`, `total_keys`, `total_connections` and `total_memory_limit`, which were always 0.
+
+### Removed
+- `cli/lib/security.sh`, `cli/lib/validator.sh` and other unused code.
+- Unused dependencies: python-jose, passlib, aiofiles, httpx, python-multipart, recharts, date-fns.
+
+### Added
+- Unit tests in `tests/unit`, end-to-end tests in `tests/e2e/run.sh`, and a CI workflow.
+
 ### Fixed
 - **Certbot Renewal Hook**: Nginx was not reloaded after Let's Encrypt certificate renewal, causing expired certificates to be served
   - `install/scripts/setup-nginx.sh`: Added `--deploy-hook "systemctl reload nginx"` to certbot command

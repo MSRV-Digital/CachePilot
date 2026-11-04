@@ -332,8 +332,8 @@ The API is installed by default during system installation. If you skipped it:
    ```
 
 4. Access the interactive documentation:
-   - Swagger UI: http://localhost:8000/docs
-   - ReDoc: http://localhost:8000/redoc
+   - Swagger UI: http://localhost:8000/api/docs (only with `debug: true`)
+   - ReDoc: http://localhost:8000/api/redoc (only with `debug: true`)
 
 ### Example API Usage
 

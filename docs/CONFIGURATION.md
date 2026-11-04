@@ -223,7 +223,7 @@ REST API configuration for the FastAPI server.
 
 # Server Settings
 server:
-  host: 0.0.0.0
+  host: 127.0.0.1
   port: 8000
   workers: 4
   reload: false
@@ -259,7 +259,7 @@ API server configuration.
 
 | Key | Type | Description | Default |
 |-----|------|-------------|---------|
-| `host` | string | Bind address | `0.0.0.0` |
+| `host` | string | Bind address. The API is reached through nginx, keep it local. | `127.0.0.1` |
 | `port` | integer | Listen port | `8000` |
 | `workers` | integer | Uvicorn workers | `4` |
 | `reload` | boolean | Auto-reload on changes | `false` |
@@ -342,7 +342,7 @@ REDIS_MGR_PUBLIC_IP=203.0.113.10
 
 ```bash
 # Override API settings
-REDIS_MGR_API_HOST=0.0.0.0
+REDIS_MGR_API_HOST=127.0.0.1
 REDIS_MGR_API_PORT=8000
 REDIS_MGR_API_WORKERS=4
 
