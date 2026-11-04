@@ -253,7 +253,8 @@ export class ApiClient {
   // Validation
   async validateApiKey(): Promise<boolean> {
     try {
-      await this.client.get<ApiResponse<{ status: string }>>('/health');
+      // '/health' is public, so it would accept any key.
+      await this.client.get<ApiResponse<{ tenants: Tenant[] }>>('/tenants');
       return true;
     } catch (error) {
       return false;

@@ -14,7 +14,7 @@
 import React from 'react';
 import { useMonitoring, useAlerts } from '../hooks/useMonitoring';
 import { Activity, AlertTriangle, CheckCircle, Info } from 'lucide-react';
-import { getStatusColor, formatDate } from '../utils/format';
+import { getStatusColor, formatBytes, formatDate } from '../utils/format';
 
 const Health: React.FC = () => {
   const { health, stats, isLoading, error, refetch } = useMonitoring();
@@ -159,15 +159,7 @@ const Health: React.FC = () => {
             </tr>
             <tr>
               <td className="font-medium">Total Memory Used</td>
-              <td className="text-right font-mono">{stats?.total_memory_used || 0} MB</td>
-            </tr>
-            <tr>
-              <td className="font-medium">Total Clients</td>
-              <td className="text-right font-mono">{stats?.total_clients || 0}</td>
-            </tr>
-            <tr>
-              <td className="font-medium">Total Keys</td>
-              <td className="text-right font-mono">{stats?.total_keys || 0}</td>
+              <td className="text-right font-mono">{formatBytes(stats?.total_memory_used || 0)}</td>
             </tr>
           </tbody>
         </table>

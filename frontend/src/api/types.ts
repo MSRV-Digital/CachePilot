@@ -59,10 +59,6 @@ export interface Stats {
   stopped_tenants: number;
   stopped?: number;
   total_memory_used: number;
-  total_memory_limit: number;
-  total_connections: number;
-  total_clients?: number;
-  total_keys: number;
 }
 
 export interface Alert {
