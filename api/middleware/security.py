@@ -12,14 +12,13 @@ License: MIT
 Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 """
 
-from fastapi import Request, HTTPException, status
+from fastapi import Request, status
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from typing import Callable, Dict, Any
 import time
 import logging
-from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
@@ -38,79 +37,52 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         
         return response
 
+def get_client_ip(request: Request) -> str:
+    peer = request.client.host if request.client else "unknown"
+    # Only nginx on this host may name the real client. X-Forwarded-For starts
+    # with whatever the client sent, so it is never trusted. This needs uvicorn's
+    # --no-proxy-headers, or request.client is already taken from that header.
+    if peer in ("127.0.0.1", "::1"):
+        return request.headers.get("X-Real-IP", peer)
+    return peer
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, default_limit: int = 100, default_window: int = 60):
         super().__init__(app)
-        self.default_limit = default_limit
-        self.default_window = default_window
-        self.requests: Dict[str, list] = defaultdict(list)
-        self.blocked_ips: Dict[str, datetime] = {}
-        
-        self.endpoint_limits = {
-            "/api/auth/login": {"limit": 5, "window": 60},
-            "/api/tenants": {"limit": 50, "window": 60},
-            "/api/monitoring": {"limit": 200, "window": 60},
-            "/api/system": {"limit": 30, "window": 60},
+        self.limit = default_limit
+        self.window = default_window
+        self.requests: Dict[str, list] = {}
+        self.next_prune = 0.0
+    
+    def _prune(self, now: float) -> None:
+        if now < self.next_prune:
+            return
+        self.next_prune = now + self.window
+        self.requests = {
+            key: times for key, times in self.requests.items()
+            if times and now - times[-1] < self.window
         }
     
-    def _get_client_ip(self, request: Request) -> str:
-        forwarded = request.headers.get("X-Forwarded-For")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
-        return request.client.host if request.client else "unknown"
-    
-    def _is_blocked(self, ip: str) -> bool:
-        if ip in self.blocked_ips:
-            block_until = self.blocked_ips[ip]
-            if datetime.now() < block_until:
-                return True
-            else:
-                del self.blocked_ips[ip]
-        return False
-    
-    def _block_ip(self, ip: str, duration_minutes: int = 15):
-        self.blocked_ips[ip] = datetime.now() + timedelta(minutes=duration_minutes)
-        logger.warning(f"IP {ip} temporarily blocked for {duration_minutes} minutes due to rate limit violation")
-    
     def _check_rate_limit(self, ip: str, path: str) -> bool:
-        if self._is_blocked(ip):
-            return False
-        
         now = time.time()
-        
-        endpoint_config = None
-        for endpoint_path, config in self.endpoint_limits.items():
-            if path.startswith(endpoint_path):
-                endpoint_config = config
-                break
-        
-        limit = endpoint_config["limit"] if endpoint_config else self.default_limit
-        window = endpoint_config["window"] if endpoint_config else self.default_window
+        self._prune(now)
         
         request_key = f"{ip}:{path}"
-        requests = self.requests[request_key]
+        requests = [t for t in self.requests.get(request_key, []) if now - t < self.window]
+        self.requests[request_key] = requests
         
-        requests = [req_time for req_time in requests if now - req_time < window]
-        
-        if len(requests) >= limit:
-            logger.warning(f"Rate limit exceeded for IP {ip} on path {path}")
-            
-            if len(requests) >= limit * 2:
-                self._block_ip(ip)
-            
+        if len(requests) >= self.limit:
             return False
         
         requests.append(now)
-        self.requests[request_key] = requests
-        
         return True
     
     async def dispatch(self, request: Request, call_next: Callable):
-        ip = self._get_client_ip(request)
+        ip = get_client_ip(request)
         path = request.url.path
         
         if not self._check_rate_limit(ip, path):
-            logger.info(f"Rate limit exceeded for {ip} on {path}")
+            logger.warning(f"Rate limit exceeded for {ip} on {path}")
             return JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 content={

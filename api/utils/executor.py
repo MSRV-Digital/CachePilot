@@ -13,26 +13,23 @@ Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 """
 
 import subprocess
-import json
 import logging
-from typing import Tuple, Optional, Dict, Any, List
+from typing import Tuple, List
 from api.config import settings
 from api.utils.input_sanitization import sanitize_command_argument, ValidationError
 
 logger = logging.getLogger(__name__)
 
+# Below the 120s client timeout and 130s nginx timeout, above the CLI's own waits
+# (up to 100s for the lock).
+DEFAULT_TIMEOUT = 115
+
 class CommandExecutor:
     ALLOWED_COMMANDS = {
-        "tenant", "create", "delete", "list", "status",
-        "backup", "restore", "list-backups", "verify-backup",
-        "backup-enable", "backup-disable", "backup-status", "backup-enable-all",
-        "cert", "renew",
-        "health", "check", "stats",
-        "monitoring", "metrics",
-        "config", "get", "set",
-        "redis", "cli", "info", "restart", "start", "stop",
-        "new", "rm", "set-memory", "rotate", "handover", "set-access",
-        "insight-enable", "insight-disable", "insight-status"
+        "new", "rm", "start", "stop", "restart", "status",
+        "set-mem", "set-access", "rotate", "handover",
+        "backup", "restore", "verify-backup", "backup-enable", "backup-disable",
+        "health", "insight-enable", "insight-disable", "insight-status"
     }
     
     def __init__(self, cli_path: str = None):
@@ -83,58 +80,7 @@ class CommandExecutor:
         else:
             logger.error(f"Command execution failed: {log_entry}, stderr: {stderr}")
     
-    def execute(self, command: str, *args) -> Tuple[bool, str, str]:
-        try:
-            self._validate_command(command)
-            sanitized_args = self._sanitize_arguments(args)
-        except ValidationError as e:
-            error_msg = str(e)
-            logger.warning(f"Command validation failed: {error_msg}")
-            return False, "", error_msg
-        
-        cmd = [self.cli_path, command] + sanitized_args
-        
-        try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                cwd=settings.redis_mgr_path,
-                check=False
-            )
-            
-            success = result.returncode == 0
-            self._log_execution(command, args, success, result.stderr)
-            
-            return (
-                success,
-                result.stdout,
-                result.stderr
-            )
-        except subprocess.TimeoutExpired:
-            error_msg = "Command timeout"
-            self._log_execution(command, args, False, error_msg)
-            return False, "", error_msg
-        except Exception as e:
-            error_msg = "Command execution error"
-            logger.error(f"Unexpected error executing command: {e}")
-            self._log_execution(command, args, False, error_msg)
-            return False, "", error_msg
-    
-    def execute_json(self, command: str, *args) -> Tuple[bool, Optional[Dict[Any, Any]], str]:
-        success, stdout, stderr = self.execute(command, "--json", *args)
-        
-        if not success:
-            return False, None, stderr
-        
-        try:
-            data = json.loads(stdout)
-            return True, data, ""
-        except json.JSONDecodeError as e:
-            return False, None, f"JSON parse error: {str(e)}"
-    
-    def execute_with_timeout(self, command: str, timeout: int, *args) -> Tuple[bool, str, str]:
+    def execute(self, command: str, *args, timeout: int = DEFAULT_TIMEOUT) -> Tuple[bool, str, str]:
         try:
             self._validate_command(command)
             sanitized_args = self._sanitize_arguments(args)
@@ -152,6 +98,7 @@ class CommandExecutor:
                 text=True,
                 timeout=timeout,
                 cwd=settings.redis_mgr_path,
+                stdin=subprocess.DEVNULL,
                 check=False
             )
             
@@ -169,7 +116,7 @@ class CommandExecutor:
             return False, "", error_msg
         except Exception as e:
             error_msg = "Command execution error"
-            logger.error(f"Unexpected error executing command with timeout: {e}")
+            logger.error(f"Unexpected error executing command: {e}")
             self._log_execution(command, args, False, error_msg)
             return False, "", error_msg
 

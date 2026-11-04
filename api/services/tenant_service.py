@@ -12,18 +12,10 @@ License: MIT
 Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 """
 
-from typing import List, Optional, Dict, Any
+from typing import Dict, Any
 from api.utils.executor import executor
 from api.config import settings
-from api.models import TenantCreateRequest, TenantUpdateRequest, TenantResponse
-from api.utils.input_sanitization import (
-    sanitize_tenant_name,
-    sanitize_file_path,
-    validate_memory_limit,
-    validate_port,
-    ValidationError
-)
-import json
+from api.models import TenantCreateRequest, TenantUpdateRequest
 import re
 import logging
 
@@ -35,74 +27,32 @@ class TenantService:
         self.settings = settings
     
     def create_tenant(self, request: TenantCreateRequest) -> Dict[str, Any]:
-        try:
-            validated_name = sanitize_tenant_name(request.tenant_name)
-            validate_memory_limit(request.maxmemory_mb)
-            validate_memory_limit(request.docker_limit_mb)
-        except ValidationError as e:
-            logger.warning(f"Tenant creation validation failed: {e}")
-            return {
-                "success": False,
-                "message": "Validation error",
-                "error": str(e)
-            }
-        
-        args = [
-            validated_name,
+        name = request.tenant_name
+        success, stdout, stderr = executor.execute(
+            "new",
+            name,
             str(request.maxmemory_mb),
             str(request.docker_limit_mb),
-            request.security_mode.value
-        ]
-        
-        if request.password:
-            args.append(request.password)
-        else:
-            args.append("")  # Empty password means auto-generate
-        
-        # Add persistence_mode as 6th parameter
-        args.append(request.persistence_mode.value)
-        
-        success, stdout, stderr = executor.execute_with_timeout("new", 120, *args)
+            request.security_mode.value,
+            request.persistence_mode.value
+        )
         
         if success:
             return {
                 "success": True,
-                "message": f"Tenant {validated_name} created successfully",
-                "data": {"tenant": validated_name}
+                "message": f"Tenant {name} created successfully",
+                "data": {"tenant": name}
             }
-        else:
-            return {
-                "success": False,
-                "message": "Failed to create tenant",
-                "error": "Tenant creation failed"
-            }
+        return {
+            "success": False,
+            "message": "Failed to create tenant",
+            "error": stderr or "Tenant creation failed"
+        }
     
     def get_tenant(self, name: str) -> Dict[str, Any]:
         from pathlib import Path
         
-        try:
-            validated_name = sanitize_tenant_name(name)
-        except ValidationError as e:
-            logger.warning(f"Tenant name validation failed: {e}")
-            return {
-                "success": False,
-                "message": "Invalid tenant name",
-                "error": str(e)
-            }
-        
-        # Use configured tenants directory
-        tenants_dir = self.settings.tenants_dir
-        
-        try:
-            tenant_dir_str = sanitize_file_path(validated_name, tenants_dir)
-            tenant_dir = Path(tenant_dir_str)
-        except ValidationError as e:
-            logger.warning(f"Path validation failed: {e}")
-            return {
-                "success": False,
-                "message": "Invalid tenant path",
-                "error": "Path validation failed"
-            }
+        tenant_dir = Path(self.settings.tenants_dir) / name
         
         if not tenant_dir.exists():
             return {
@@ -256,39 +206,12 @@ class TenantService:
         }
     
     def update_tenant(self, name: str, updates: TenantUpdateRequest) -> Dict[str, Any]:
-        try:
-            validated_name = sanitize_tenant_name(name)
-            if updates.maxmemory_mb is not None:
-                validate_memory_limit(updates.maxmemory_mb)
-            if updates.docker_limit_mb is not None:
-                validate_memory_limit(updates.docker_limit_mb)
-        except ValidationError as e:
-            logger.warning(f"Tenant update validation failed: {e}")
-            return {
-                "success": False,
-                "message": "Validation error",
-                "error": str(e)
-            }
-        
-        if updates.maxmemory_mb is not None and updates.docker_limit_mb is not None:
-            success, stdout, stderr = executor.execute(
-                "set-memory",
-                validated_name,
-                str(updates.maxmemory_mb),
-                str(updates.docker_limit_mb)
-            )
-        elif updates.maxmemory_mb is not None:
-            success, stdout, stderr = executor.execute(
-                "set-memory",
-                validated_name,
-                str(updates.maxmemory_mb)
-            )
-        else:
-            return {
-                "success": False,
-                "message": "No updates provided",
-                "error": "At least one field must be updated"
-            }
+        success, stdout, stderr = executor.execute(
+            "set-mem",
+            name,
+            str(updates.maxmemory_mb),
+            str(updates.docker_limit_mb)
+        )
         
         if success:
             return {
@@ -296,34 +219,23 @@ class TenantService:
                 "message": f"Tenant {name} updated successfully",
                 "data": {"tenant": name}
             }
-        else:
-            return {
-                "success": False,
-                "message": "Failed to update tenant",
-                "error": stderr or stdout
-            }
+        return {
+            "success": False,
+            "message": "Failed to update tenant",
+            "error": stderr or stdout
+        }
     
     def delete_tenant(self, name: str, force: bool = False) -> Dict[str, Any]:
-        try:
-            validated_name = sanitize_tenant_name(name)
-        except ValidationError as e:
-            logger.warning(f"Tenant deletion validation failed: {e}")
-            return {
-                "success": False,
-                "message": "Invalid tenant name",
-                "error": str(e)
-            }
-        
         if force:
-            success, stdout, stderr = executor.execute("rm", validated_name, "--force")
+            success, stdout, stderr = executor.execute("rm", name, "--force")
         else:
-            success, stdout, stderr = executor.execute("rm", validated_name)
+            success, stdout, stderr = executor.execute("rm", name)
         
         if success:
             return {
                 "success": True,
-                "message": f"Tenant {validated_name} deleted successfully",
-                "data": {"tenant": validated_name}
+                "message": f"Tenant {name} deleted successfully",
+                "data": {"tenant": name}
             }
         else:
             return {
@@ -384,7 +296,14 @@ class TenantService:
         success, stdout, stderr = executor.execute("rotate", name)
         
         if success:
-            new_password = stdout.strip().split(":")[-1].strip()
+            match = re.search(r'^New password: (\S+)$', stdout, re.MULTILINE)
+            if not match:
+                return {
+                    "success": False,
+                    "message": "Password rotated, but the new password could not be read",
+                    "error": "Read it from the handover package"
+                }
+            new_password = match.group(1)
             return {
                 "success": True,
                 "message": f"Password rotated for tenant {name}",
@@ -583,23 +502,14 @@ Email: {contact_email}
     
     def change_security_mode(self, name: str, security_mode: str) -> Dict[str, Any]:
         """Change security mode for a tenant"""
-        try:
-            validated_name = sanitize_tenant_name(name)
-            if security_mode not in ['tls-only', 'dual-mode', 'plain-only']:
-                return {
-                    "success": False,
-                    "message": "Invalid security mode",
-                    "error": "Security mode must be one of: tls-only, dual-mode, plain-only"
-                }
-        except ValidationError as e:
-            logger.warning(f"Security mode change validation failed: {e}")
+        if security_mode not in ['tls-only', 'dual-mode', 'plain-only']:
             return {
                 "success": False,
-                "message": "Validation error",
-                "error": str(e)
+                "message": "Invalid security mode",
+                "error": "Security mode must be one of: tls-only, dual-mode, plain-only"
             }
         
-        success, stdout, stderr = executor.execute("set-access", validated_name, security_mode)
+        success, stdout, stderr = executor.execute("set-access", name, security_mode)
         
         if success:
             return {
@@ -616,17 +526,7 @@ Email: {contact_email}
     
     def enable_redisinsight(self, name: str) -> Dict[str, Any]:
         """Enable RedisInsight for a tenant"""
-        try:
-            validated_name = sanitize_tenant_name(name)
-        except ValidationError as e:
-            logger.warning(f"RedisInsight enable validation failed: {e}")
-            return {
-                "success": False,
-                "message": "Invalid tenant name",
-                "error": str(e)
-            }
-        
-        success, stdout, stderr = executor.execute("insight-enable", validated_name)
+        success, stdout, stderr = executor.execute("insight-enable", name)
         
         if success:
             # Parse output to get credentials
@@ -648,17 +548,7 @@ Email: {contact_email}
     
     def disable_redisinsight(self, name: str) -> Dict[str, Any]:
         """Disable RedisInsight for a tenant"""
-        try:
-            validated_name = sanitize_tenant_name(name)
-        except ValidationError as e:
-            logger.warning(f"RedisInsight disable validation failed: {e}")
-            return {
-                "success": False,
-                "message": "Invalid tenant name",
-                "error": str(e)
-            }
-        
-        success, stdout, stderr = executor.execute("insight-disable", validated_name)
+        success, stdout, stderr = executor.execute("insight-disable", name)
         
         if success:
             return {
@@ -675,17 +565,7 @@ Email: {contact_email}
     
     def get_redisinsight_status(self, name: str) -> Dict[str, Any]:
         """Get RedisInsight status for a tenant"""
-        try:
-            validated_name = sanitize_tenant_name(name)
-        except ValidationError as e:
-            logger.warning(f"RedisInsight status validation failed: {e}")
-            return {
-                "success": False,
-                "message": "Invalid tenant name",
-                "error": str(e)
-            }
-        
-        success, stdout, stderr = executor.execute("insight-status", validated_name)
+        success, stdout, stderr = executor.execute("insight-status", name)
         
         if success:
             status_info = self._parse_redisinsight_status(stdout)
@@ -764,7 +644,6 @@ Email: {contact_email}
         
         lines = output.split('\n')
         in_login_credentials = False
-        in_redis_connection = False
         
         for line in lines:
             line_stripped = line.strip()
@@ -772,16 +651,13 @@ Email: {contact_email}
             # Track which section we're in
             if 'Login Credentials:' in line_stripped:
                 in_login_credentials = True
-                in_redis_connection = False
                 continue
             elif 'Redis Connection' in line_stripped:
                 in_login_credentials = False
-                in_redis_connection = True
                 continue
             elif line_stripped and not line.startswith('  '):
                 # New section started
                 in_login_credentials = False
-                in_redis_connection = False
             
             # Parse values
             if 'Status:' in line_stripped:
@@ -844,29 +720,5 @@ Email: {contact_email}
                 status[clean_key] = clean_value
         
         return status
-    
-    def _parse_tenant_list(self, output: str) -> List[Dict[str, str]]:
-        # Strip ANSI escape codes
-        ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
-        output = ansi_escape.sub('', output)
-        
-        lines = output.strip().split('\n')
-        tenants = []
-        
-        # Skip header and separator lines
-        for line in lines[2:]:
-            if line.strip() and not line.startswith('-'):
-                parts = line.split()
-                if len(parts) >= 3:
-                    # Skip header row (TENANT, PORT, STATUS)
-                    if parts[0].upper() == "TENANT":
-                        continue
-                    tenants.append({
-                        "tenant": parts[0],
-                        "port": parts[1],
-                        "status": parts[2]
-                    })
-        
-        return tenants
 
 tenant_service = TenantService()

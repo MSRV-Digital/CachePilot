@@ -11,12 +11,14 @@ License: MIT
 Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 """
 
-from typing import Dict, Any, List
+from typing import Dict, Any
 from api.utils.executor import executor
 from api.config import settings
 from pathlib import Path
+import fcntl
 import json
-from datetime import datetime
+import os
+from datetime import datetime, timezone
 
 class MonitoringService:
     def __init__(self):
@@ -85,10 +87,9 @@ class MonitoringService:
                         if len(parts) >= 2:
                             mem_str = parts[1].split('/')[0].strip()
                             # Parse memory (e.g., "123.4MiB" or "1.2GiB")
-                            if match := re.match(r'([0-9.]+)(MiB|GiB)', mem_str):
+                            if match := re.match(r'([0-9.]+)(KiB|MiB|GiB)', mem_str):
                                 value, unit = match.groups()
-                                mem_bytes = float(value) * (1024 * 1024 if unit == 'MiB' else 1024 * 1024 * 1024)
-                                total_memory += int(mem_bytes)
+                                total_memory += int(float(value) * {'KiB': 1024, 'MiB': 1024 ** 2, 'GiB': 1024 ** 3}[unit])
             
             formatted_stats = {
                 "total_tenants": total_tenants,
@@ -96,11 +97,7 @@ class MonitoringService:
                 "running": running_tenants,
                 "stopped_tenants": total_tenants - running_tenants,
                 "stopped": total_tenants - running_tenants,
-                "total_memory_used": total_memory,
-                "total_memory_limit": 0,
-                "total_connections": 0,
-                "total_clients": 0,
-                "total_keys": 0
+                "total_memory_used": total_memory
             }
             
             return {
@@ -166,21 +163,28 @@ class MonitoringService:
             }
         
         try:
-            with open(alert_file, 'r') as f:
-                alerts = json.load(f)
-            
-            found = False
-            for alert in alerts:
-                if alert.get('id') == alert_id:
-                    alert['resolved'] = True
-                    alert['resolved_at'] = datetime.utcnow().isoformat() + 'Z'
-                    found = True
-                    break
+            # Same lock as alerts.sh, so parallel writers cannot lose an update.
+            with open(f"{alert_file}.lock", 'w') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                
+                with open(alert_file, 'r') as f:
+                    alerts = json.load(f)
+                
+                found = False
+                for alert in alerts:
+                    if alert.get('id') == alert_id:
+                        alert['resolved'] = True
+                        alert['resolved_at'] = datetime.now(timezone.utc).isoformat()
+                        found = True
+                        break
+                
+                if found:
+                    temp_file = f"{alert_file}.tmp"
+                    with open(temp_file, 'w') as f:
+                        json.dump(alerts, f, indent=2)
+                    os.replace(temp_file, alert_file)
             
             if found:
-                with open(alert_file, 'w') as f:
-                    json.dump(alerts, f, indent=2)
-                
                 return {
                     "success": True,
                     "message": f"Alert {alert_id} resolved",
@@ -200,28 +204,21 @@ class MonitoringService:
             }
     
     def get_tenant_metrics(self, tenant: str, hours: int = 24) -> Dict[str, Any]:
-        # Use configured logs directory
-        metrics_file = Path(self.settings.logs_dir) / "metrics" / f"{tenant}.jsonl"
-        
-        if not metrics_file.exists():
-            return {
-                "success": True,
-                "message": "No metrics found for tenant",
-                "data": {"metrics": []}
-            }
+        metrics_dir = Path(self.settings.logs_dir) / "metrics"
+        cutoff_time = datetime.now(timezone.utc).timestamp() - (hours * 3600)
         
         try:
-            metrics = []
-            with open(metrics_file, 'r') as f:
-                for line in f:
-                    if line.strip():
-                        metrics.append(json.loads(line))
-            
-            cutoff_time = datetime.utcnow().timestamp() - (hours * 3600)
-            filtered = [
-                m for m in metrics 
-                if datetime.fromisoformat(m['timestamp'].replace('Z', '+00:00')).timestamp() > cutoff_time
-            ]
+            filtered = []
+            for metrics_file in sorted(metrics_dir.glob(f"{tenant}_*.jsonl")):
+                with open(metrics_file, 'r') as f:
+                    for line in f:
+                        try:
+                            metric = json.loads(line)
+                            timestamp = datetime.fromisoformat(metric['timestamp'].replace('Z', '+00:00'))
+                        except (ValueError, KeyError):
+                            continue  # a half-written line must not hide the rest
+                        if timestamp.timestamp() > cutoff_time:
+                            filtered.append(metric)
             
             return {
                 "success": True,
@@ -234,42 +231,5 @@ class MonitoringService:
                 "message": "Failed to retrieve metrics",
                 "error": str(e)
             }
-    
-    def _parse_health_text(self, output: str) -> Dict[str, Any]:
-        lines = output.strip().split('\n')
-        health = {
-            "status": "unknown",
-            "services": {},
-            "issues": []
-        }
-        
-        for line in lines:
-            if "System Health:" in line:
-                health["status"] = line.split(":")[-1].strip().lower()
-            elif "✓" in line or "✗" in line or "⚠" in line:
-                parts = line.split(":", 1)
-                if len(parts) == 2:
-                    service = parts[0].strip().replace("✓", "").replace("✗", "").replace("⚠", "").strip()
-                    status = "healthy" if "✓" in line else ("degraded" if "⚠" in line else "unhealthy")
-                    health["services"][service] = status
-                    if status != "healthy":
-                        health["issues"].append(f"{service}: {parts[1].strip()}")
-        
-        return {
-            "success": True,
-            "message": "Health check completed",
-            "data": health
-        }
-    
-    def _parse_stats(self, output: str) -> Dict[str, Any]:
-        lines = output.strip().split('\n')
-        stats = {}
-        
-        for line in lines:
-            if ':' in line:
-                key, value = line.split(':', 1)
-                stats[key.strip().lower().replace(' ', '_')] = value.strip()
-        
-        return stats
 
 monitoring_service = MonitoringService()

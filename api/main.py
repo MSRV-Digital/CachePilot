@@ -36,6 +36,7 @@ app = FastAPI(
     version="2.1.2-Beta",
     docs_url="/api/docs" if settings.debug else None,
     redoc_url="/api/redoc" if settings.debug else None,
+    openapi_url="/openapi.json" if settings.debug else None,
 )
 
 app.add_middleware(SecurityHeadersMiddleware)

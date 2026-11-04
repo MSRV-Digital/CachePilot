@@ -11,7 +11,7 @@ License: MIT
 Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 """
 
-from fastapi import Security, HTTPException, status
+from fastapi import Request, Security, HTTPException, status
 from fastapi.security import APIKeyHeader
 from typing import Dict, List, Optional
 import json
@@ -23,7 +23,7 @@ import stat
 import logging
 from pathlib import Path
 from api.config import settings
-from api.middleware.security import log_security_event
+from api.middleware.security import get_client_ip, log_security_event
 
 logger = logging.getLogger(__name__)
 
@@ -167,25 +167,6 @@ class APIKeyManager:
                 severity="ERROR"
             )
     
-    def revoke_key(self, key: str) -> bool:
-        key_hash = hashlib.sha256(key.encode()).hexdigest()
-        if key_hash in self.keys:
-            del self.keys[key_hash]
-            self.save_keys()
-            return True
-        return False
-    
-    def list_keys(self) -> List[dict]:
-        return [
-            {
-                "name": data["name"],
-                "permissions": data["permissions"],
-                "created": data["created"],
-                "last_used": data["last_used"],
-                "request_count": data["request_count"]
-            }
-            for data in self.keys.values()
-        ]
 
 class RateLimiter:
     def __init__(self):
@@ -210,32 +191,18 @@ class RateLimiter:
         self.requests[identifier].append(now)
         return True
     
-    def get_remaining(self, key: str, endpoint: str = "*") -> int:
-        identifier = f"{key}:{endpoint}"
-        now = time.time()
-        window_start = now - settings.rate_limit_window
-        
-        if identifier not in self.requests:
-            return settings.rate_limit_requests
-        
-        recent_requests = [
-            req_time for req_time in self.requests[identifier]
-            if req_time > window_start
-        ]
-        
-        return max(0, settings.rate_limit_requests - len(recent_requests))
 
 api_key_manager = APIKeyManager()
 rate_limiter = RateLimiter()
 
-def get_api_key(api_key: str = Security(api_key_header)) -> dict:
+def get_api_key(request: Request, api_key: str = Security(api_key_header)) -> dict:
     if not api_key:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing API key"
         )
     
-    key_data = api_key_manager.validate_key(api_key)
+    key_data = api_key_manager.validate_key(api_key, get_client_ip(request))
     if not key_data:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

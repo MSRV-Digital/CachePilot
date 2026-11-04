@@ -13,14 +13,13 @@ Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 """
 
 from pydantic_settings import BaseSettings
-from pydantic import Field
 from typing import List
 import yaml
 import os
 from pathlib import Path
 
 class Settings(BaseSettings):
-    api_host: str = "0.0.0.0"
+    api_host: str = "127.0.0.1"
     api_port: int = 8000
     api_workers: int = 4
     api_reload: bool = False
