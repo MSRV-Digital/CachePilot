@@ -45,6 +45,8 @@ http {
         auth_basic_user_file /etc/nginx/.htpasswd;
 
         location / {
+            # HTTP2Shell CVE-2026-111497 (MSRV 2026-11-04): Node in RedisInsight decodes br bodies, no fixed image yet
+            if (\$http_content_encoding ~* "br") { return 415; }
             proxy_pass http://redisinsight;
             proxy_http_version 1.1;
             proxy_set_header Upgrade \$http_upgrade;
