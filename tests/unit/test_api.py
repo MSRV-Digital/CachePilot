@@ -144,6 +144,18 @@ def test_status_results_are_shared_and_failures_are_not_kept():
     assert len(calls) == 2
 
 
+def test_status_is_the_tenant_status_not_the_last_section():
+    output = """Status: RUNNING
+
+Certificate:
+  Status: OK
+
+RedisInsight:
+  Status: ENABLED
+"""
+    assert tenant_module.tenant_service._parse_status(output)["status"] == "RUNNING"
+
+
 def test_cli_colors_do_not_reach_clients():
     from api.utils.executor import ANSI_CODES
     assert ANSI_CODES.sub("", "\x1b[0;31m[ERROR]\x1b[0m exists") == "[ERROR] exists"

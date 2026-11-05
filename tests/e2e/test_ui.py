@@ -382,6 +382,7 @@ def test_redisinsight_panel(ui, tenant):
 
     ui.page.reload()
     expect(ui.page.get_by_text("Login Credentials")).to_be_visible()
+    ui.status("running")
     password = config(name)["INSIGHT_PASS"]
     expect(ui.page.get_by_text(password)).to_have_count(0)
     ui.page.locator("h3", has_text="Login Credentials").locator("..").get_by_role("button").first.click()

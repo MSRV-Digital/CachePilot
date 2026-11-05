@@ -716,8 +716,10 @@ Email: {contact_email}
                     full_key = f"{current_section}_{clean_key}"
                     status[full_key] = clean_value
                 
-                # Also store without prefix for backward compatibility
-                status[clean_key] = clean_value
+                # Also store without prefix. The first value wins, because later
+                # sections repeat keys: "Status:" also appears for the certificate
+                # and for RedisInsight.
+                status.setdefault(clean_key, clean_value)
         
         return status
 
