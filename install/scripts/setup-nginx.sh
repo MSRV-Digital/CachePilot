@@ -139,6 +139,14 @@ EOF
 [ -L "$NGINX_SITE_ENABLED" ] && rm "$NGINX_SITE_ENABLED"
 ln -s "$NGINX_SITE_AVAILABLE" "$NGINX_SITE_ENABLED"
 
+# The API listens on localhost only. Other servers reach it through this site.
+INTERNAL_IP=$(grep -m1 'internal_ip:' /etc/cachepilot/system.yaml | awk '{print $2}')
+if [[ "$INTERNAL_IP" =~ ^[0-9.]+$ ]]; then
+    sed "s/__INTERNAL_IP__/$INTERNAL_IP/" "$BASE_DIR/install/nginx/cachepilot-internal.conf" \
+        > /etc/nginx/sites-available/cachepilot-internal
+    ln -sf /etc/nginx/sites-available/cachepilot-internal /etc/nginx/sites-enabled/cachepilot-internal
+fi
+
 nginx -t 2>&1 | grep -q "successful" || { echo -e "${RED}✗${NC} Invalid config"; nginx -t; exit 1; }
 
 systemctl restart nginx

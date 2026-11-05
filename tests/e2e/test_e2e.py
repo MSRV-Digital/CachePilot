@@ -527,6 +527,14 @@ def test_api_listens_only_on_localhost():
     assert "0.0.0.0:8000" not in sh("ss", "-tln").stdout
 
 
+def test_private_network_reaches_the_api_and_others_do_not():
+    url = f"http://{HOST}:8000/api/v1"
+    assert httpx.get(f"{url}/tenants", headers={"X-API-Key": KEY}).status_code == 200
+    assert httpx.get(f"{url}/tenants").status_code == 401
+    with pytest.raises(httpx.ConnectError):
+        httpx.get("http://10.99.0.2:8000/api/v1/health")
+
+
 @pytest.mark.parametrize("path", ["/api/docs", "/openapi.json"])
 def test_api_docs_are_hidden(path):
     assert httpx.get(f"{BASE}{path}").status_code == 404

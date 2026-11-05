@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - **Command injection in backups**: A tenant name reached a Bash script as root. Backups now run through the checked CLI path.
 - **Restore could touch any path**: Tenant names and backup files are now checked, only a tenant's own backups can be restored, and archives with unsafe paths are refused.
-- **API exposure**: The API listens on `127.0.0.1` only, and API docs are off unless `debug: true`.
+- **API exposure**: The API listens on `127.0.0.1` only, and API docs are off unless `debug: true`. Other servers reach it through nginx on `<internal_ip>:8000`, limited to private networks. The public port stays closed.
 - **Rate limit**: The client address now comes from `X-Real-IP` set by local nginx, because `X-Forwarded-For` can be invented by the client. Failed logins log the real address.
 
 ### Fixed

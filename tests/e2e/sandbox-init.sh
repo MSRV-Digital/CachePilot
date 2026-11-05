@@ -39,6 +39,8 @@ os.chmod("/etc/cachepilot/api-keys.json", 0o600)
 PY
 
 cp /srv/nginx-site.conf /etc/nginx/sites-enabled/cachepilot
+sed 's/__INTERNAL_IP__/10.99.0.1/' "$SRC/install/nginx/cachepilot-internal.conf" \
+    > /etc/nginx/sites-enabled/cachepilot-internal
 nginx
 cron
 

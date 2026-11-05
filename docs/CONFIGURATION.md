@@ -259,7 +259,7 @@ API server configuration.
 
 | Key | Type | Description | Default |
 |-----|------|-------------|---------|
-| `host` | string | Bind address. The API is reached through nginx, keep it local. | `127.0.0.1` |
+| `host` | string | Bind address. Keep it local: nginx serves the API on HTTPS and on `<internal_ip>:8000` for the private network. | `127.0.0.1` |
 | `port` | integer | Listen port | `8000` |
 | `workers` | integer | Uvicorn workers | `4` |
 | `reload` | boolean | Auto-reload on changes | `false` |
