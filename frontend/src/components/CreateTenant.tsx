@@ -38,10 +38,13 @@ const CreateTenant: React.FC = () => {
   const validate = () => {
     const newErrors: Record<string, string> = {};
 
-    if (!formData.tenant_name.trim()) {
+    const name = formData.tenant_name;
+    if (!name.trim()) {
       newErrors.tenant_name = 'Tenant name is required';
-    } else if (!/^[a-z0-9-]+$/.test(formData.tenant_name)) {
-      newErrors.tenant_name = 'Only lowercase letters, numbers, and hyphens allowed';
+    } else if (name.length < 3 || name.length > 63) {
+      newErrors.tenant_name = 'Tenant name must be 3-63 characters long';
+    } else if (!/^[a-z][a-z0-9-]*[a-z0-9]$/.test(name) || name.includes('--')) {
+      newErrors.tenant_name = 'Use lowercase letters, numbers and single hyphens, starting with a letter';
     }
 
     if (formData.maxmemory_mb < 64) {
@@ -50,8 +53,8 @@ const CreateTenant: React.FC = () => {
       newErrors.maxmemory_mb = 'Maximum 4096 MB';
     }
 
-    if (formData.docker_limit_mb < formData.maxmemory_mb) {
-      newErrors.docker_limit_mb = 'Must be >= max memory';
+    if (formData.docker_limit_mb < formData.maxmemory_mb * 1.5) {
+      newErrors.docker_limit_mb = 'Must be at least 1.5x max memory';
     } else if (formData.docker_limit_mb > 8192) {
       newErrors.docker_limit_mb = 'Maximum 8192 MB';
     }

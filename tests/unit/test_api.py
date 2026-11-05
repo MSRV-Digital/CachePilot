@@ -144,6 +144,11 @@ def test_status_results_are_shared_and_failures_are_not_kept():
     assert len(calls) == 2
 
 
+def test_cli_colors_do_not_reach_clients():
+    from api.utils.executor import ANSI_CODES
+    assert ANSI_CODES.sub("", "\x1b[0;31m[ERROR]\x1b[0m exists") == "[ERROR] exists"
+
+
 def test_resolve_alert_rewrites_the_file_whole(tmp_path, monkeypatch):
     alerts = tmp_path / "alerts"
     alerts.mkdir()

@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **TLS handover settings failed the hostname check**: Certificates now list the internal IP.
 - **Failed tenant creation left a broken tenant behind**.
 - **API**: `PATCH /tenants/{name}` works and needs both limits. `rotate-password` returns the password. Metrics are read from dated files. `verify-backup` accepts a file name. Long requests no longer block others. Parallel changes are serialized with a lock. `resolve` on alerts is atomic.
-- **Frontend**: The login check now refuses wrong keys. The Health page no longer shows fixed zeros, and shows memory in the right unit.
+- **Frontend**: Logout works without a page reload. Forms show the reason an action failed, and check tenant names and memory limits by the real rules. The login check now refuses wrong keys. The Health page no longer shows fixed zeros, and shows memory in the right unit.
 
 ### Performance
 - `GET /tenants/{name}` skips `docker stats`, which took 2 seconds and whose result the API never used (`status --no-stats`).

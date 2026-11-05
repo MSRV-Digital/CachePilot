@@ -16,6 +16,17 @@ HOST = "10.99.0.1"
 CA = "/var/cachepilot/ca/ca.crt"
 
 
+def pytest_addoption(parser):
+    parser.addoption("--repeat", type=int, default=1, help="run each test this many times")
+
+
+def pytest_generate_tests(metafunc):
+    repeat = metafunc.config.getoption("repeat")
+    if repeat > 1:
+        metafunc.fixturenames.append("run_number")
+        metafunc.parametrize("run_number", range(1, repeat + 1))
+
+
 def sh(*cmd, check=True, timeout=240, env=None):
     result = subprocess.run(
         cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,

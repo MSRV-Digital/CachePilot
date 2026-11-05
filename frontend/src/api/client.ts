@@ -25,6 +25,15 @@ import type {
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
 
+// FastAPI sends the reason in "detail": a string, or a list of field errors.
+const readError = (data: unknown): string | undefined => {
+  const body = data as { error?: string; message?: string; detail?: string | { msg: string }[] } | undefined;
+  const detail = Array.isArray(body?.detail)
+    ? body?.detail.map((item) => item.msg.replace(/^Value error, /, '')).join('; ')
+    : body?.detail;
+  return detail || body?.error || body?.message;
+};
+
 // Custom event for auth errors
 export const AUTH_ERROR_EVENT = 'auth-error';
 
@@ -58,9 +67,9 @@ export const createApiClient = (apiKey: string): AxiosInstance => {
         } else if (status === 429) {
           throw new Error('Rate limit exceeded. Please try again later.');
         } else if (status === 404) {
-          throw new Error(data?.error || data?.message || 'Resource not found');
-        } else if (data?.error || data?.message) {
-          throw new Error(data.error || data.message);
+          throw new Error(readError(data) || 'Resource not found');
+        } else if (readError(data)) {
+          throw new Error(readError(data));
         } else {
           throw new Error(`Server error: ${status}`);
         }
@@ -83,6 +92,7 @@ export class ApiClient {
 
   constructor(apiKey: string) {
     this.client = createApiClient(apiKey);
+    this.client.defaults.headers.common['X-API-Key'] = apiKey;
   }
 
   // Tenant operations
@@ -252,13 +262,13 @@ export class ApiClient {
 
   // Validation
   async validateApiKey(): Promise<boolean> {
-    try {
-      // '/health' is public, so it would accept any key.
-      await this.client.get<ApiResponse<{ tenants: Tenant[] }>>('/tenants');
-      return true;
-    } catch (error) {
-      return false;
-    }
+    // '/health' is public, so it would accept any key. This uses plain axios
+    // because a wrong key at login is not an expired session.
+    const response = await axios.get(`${API_BASE_URL}/v1/tenants`, {
+      headers: this.client.defaults.headers.common,
+      validateStatus: () => true,
+    });
+    return response.status === 200;
   }
 }
 

@@ -131,7 +131,7 @@ const App: React.FC = () => {
     const handleAuthError = (event: Event) => {
       const customEvent = event as CustomEvent<{ message: string }>;
       const message = customEvent.detail.message || 'Authentication failed. Please log in again.';
-      console.error('Authentication error:', message);
+      console.warn('Authentication error:', message);
       
       // Store error message in sessionStorage so it persists across state updates
       sessionStorage.setItem(AUTH_ERROR_STORAGE_KEY, message);
@@ -191,7 +191,7 @@ const App: React.FC = () => {
 
   return (
     <BrowserRouter>
-      <Layout>
+      <Layout onLogout={logout}>
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/tenants" element={<TenantList />} />

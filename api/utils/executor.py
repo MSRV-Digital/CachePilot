@@ -12,6 +12,7 @@ License: MIT
 Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 """
 
+import re
 import subprocess
 import logging
 from typing import Tuple, List
@@ -23,6 +24,9 @@ logger = logging.getLogger(__name__)
 # Below the 120s client timeout and 130s nginx timeout, above the CLI's own waits
 # (up to 100s for the lock).
 DEFAULT_TIMEOUT = 115
+
+# The CLI colors its output, which must not reach the browser.
+ANSI_CODES = re.compile(r'\x1b\[[0-9;]*m')
 
 class CommandExecutor:
     ALLOWED_COMMANDS = {
@@ -107,8 +111,8 @@ class CommandExecutor:
             
             return (
                 success,
-                result.stdout,
-                result.stderr
+                ANSI_CODES.sub('', result.stdout),
+                ANSI_CODES.sub('', result.stderr)
             )
         except subprocess.TimeoutExpired:
             error_msg = f"Command timeout after {timeout}s"

@@ -14,15 +14,14 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Terminal, Github, LogOut } from 'lucide-react';
-import { useAuth } from '../hooks/useAuth';
 
 interface LayoutProps {
   children: React.ReactNode;
+  onLogout: () => void;
 }
 
-const Layout: React.FC<LayoutProps> = ({ children }) => {
+const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => {
   const location = useLocation();
-  const { logout } = useAuth();
 
   const isActive = (path: string) => {
     return location.pathname === path;
@@ -77,7 +76,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                 <span>GitHub</span>
               </a>
               <button
-                onClick={logout}
+                onClick={onLogout}
                 className="text-sm hover:text-gray-600 transition-colors flex items-center space-x-1"
                 title="Logout"
               >
