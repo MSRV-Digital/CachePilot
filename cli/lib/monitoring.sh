@@ -52,6 +52,7 @@ get_redis_info() {
 
 show_tenant_status() {
     local tenant="$1"
+    local stats_mode="${2:-}"
     require_tenant "$tenant"
     
     local tenant_dir="${TENANTS_DIR}/${tenant}"
@@ -79,8 +80,12 @@ show_tenant_status() {
     echo "  Created: $CREATED"
     echo ""
     
-    local stats=$(get_container_stats "$tenant" 2>/dev/null)
-    if [[ $? -eq 0 ]] && [[ -n "$stats" ]]; then
+    # docker stats takes 2 seconds, so the API skips it with --no-stats.
+    local stats=""
+    if [[ "$stats_mode" != "--no-stats" ]]; then
+        stats=$(get_container_stats "$tenant" 2>/dev/null) || stats=""
+    fi
+    if [[ -n "$stats" ]]; then
         local cpu=$(echo "$stats" | jq -r '.CPUPerc' 2>/dev/null | tr -d '%')
         local mem=$(echo "$stats" | jq -r '.MemUsage' 2>/dev/null | cut -d'/' -f1)
         local mem_limit=$(echo "$stats" | jq -r '.MemUsage' 2>/dev/null | cut -d'/' -f2)

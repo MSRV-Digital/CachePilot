@@ -409,9 +409,10 @@ def test_cron_runs_maintenance_for_real(tenant):
     lines = pathlib.Path("/etc/cron.d/cachepilot").read_text().splitlines()
     job = next(l for l in lines if "cron-maintenance.sh" in l).split(None, 5)
     log = job[5].split(">>")[1].split()[0]
+    assert job[5].startswith("root ")
     pathlib.Path("/etc/cron.d/e2e").write_text(
         "SHELL=/bin/bash\nPATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin\n"
-        f"* * * * * root {job[5]}\n")
+        f"* * * * * {job[5]}\n")
     pathlib.Path("/etc/cron.d/e2e").chmod(0o644)
     sh("service", "cron", "reload", check=False)
     try:
@@ -439,6 +440,22 @@ def test_maintenance_survives_old_files_and_keeps_going(tenant):
     assert not (metrics / "gone_2020-01-01.jsonl").exists()
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_health_endpoint_reports_a_healthy_tenant_correctly(tenant, mode):
+    name = tenant(mode)
+    time.sleep(9)  # past the status cache
+    data = api("GET", "/monitoring/health").json()["data"]
+    assert not [issue for issue in data["issues"] if name in issue], data["issues"]
+    assert data["status"] != "unhealthy"
+
+
+def test_tenant_status_is_fast(tenant):
+    name = tenant("plain-only")
+    start = time.time()
+    assert api("GET", f"/tenants/{name}").status_code == 200
+    assert time.time() - start < 1.5
+
+
 def test_failing_health_check_raises_alert(tenant):
     name = tenant("tls-only")
     cert = TENANTS / name / "certs" / "redis.crt"
@@ -454,7 +471,7 @@ def test_failing_health_check_raises_alert(tenant):
     finally:
         ca.write_bytes(ca_good)
         cert.write_bytes(good)
-    assert "HEALTHY" not in result.stdout.split("Checking certificates")[0], result.stdout[:500]
+    assert "System health: UNHEALTHY" in result.stdout, result.stdout[:500]
     assert "System health check failed" in history.read_text()
 
 
@@ -616,6 +633,30 @@ def test_migration_keeps_every_key_and_recreates_only_redis(tenant, mode):
     assert not (TENANTS / name / "data" / "dump.rdb").exists()
     for container, cid in other.items():
         assert sh("docker", "inspect", "-f", "{{.Id}}", f"{container}-{name}").stdout == cid
+
+
+def test_migration_rolls_back_when_new_container_is_unhealthy(tenant, compose_wrapper):
+    name = tenant("plain-only")
+    fill(name)
+    path = TENANTS / name / "docker-compose.yml"
+    before = path.read_text()
+    marker = "/tmp/compose-broke-once"
+    compose_wrapper(f"""
+if [[ "$*" == *force-recreate* && ! -f {marker} ]]; then
+    touch {marker}
+    sed -i -E 's/^( +test: ).*/\\1["CMD", "false"]/' docker-compose.yml
+fi
+exec /usr/bin/docker-compose.real "$@" """)
+    try:
+        result = sh("bash", "/opt/cachepilot/install/scripts/migrate-compose-v2.sh", name, check=False)
+    finally:
+        pathlib.Path(marker).unlink(missing_ok=True)
+    assert result.returncode != 0
+    assert path.read_text() == before
+    wait_healthy(name)
+    assert stored(name) == 500, "rollback lost data"
+    assert (TENANTS / name / "dump.pre-migration.rdb").exists()
+    assert not (TENANTS / name / "data" / "dump.rdb").exists()
 
 
 def test_migration_aborts_when_save_fails(tenant, compose_wrapper):

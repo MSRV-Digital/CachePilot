@@ -78,7 +78,7 @@ class TenantService:
                     key, value = line.split('=', 1)
                     config[key] = value
         
-        success, stdout, stderr = executor.execute("status", name)
+        success, stdout, stderr = executor.execute("status", name, "--no-stats")
         status_info = self._parse_status(stdout) if success else {}
         
         cli_status = status_info.get('redis_statistics_status', status_info.get('status', 'unknown')).lower()
@@ -443,7 +443,7 @@ Contact: {org_name}
 Email: {contact_email}
 """
         
-        success, stdout, stderr = executor.execute("status", name)
+        success, stdout, stderr = executor.execute("status", name, "--no-stats")
         tenant_status = self._parse_status(stdout) if success else {}
         
         handover_dir = tenant_dir / 'handover'

@@ -62,6 +62,7 @@ migrate_tenant() {
         warn "New container failed, restoring old config: $tenant"
         cp -p "$saved_compose" "$compose"
         (cd "$tenant_dir" && docker-compose up -d --force-recreate --no-deps redis)
+        wait_healthy "$tenant" && discard_snapshot "$tenant"
         error "Migration failed: $tenant. Data copy kept at $saved_dump"
     fi
     

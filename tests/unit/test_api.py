@@ -128,6 +128,22 @@ def test_metrics_read_dated_files_and_skip_bad_lines(tmp_path, monkeypatch):
     assert len(service.get_tenant_metrics("shop", 24)["data"]["metrics"]) == 1
 
 
+def test_status_results_are_shared_and_failures_are_not_kept():
+    calls = []
+
+    class Service:
+        @monitoring_module.cached(60)
+        def read(self):
+            calls.append(1)
+            return {"success": len(calls) > 1}
+
+    service = Service()
+    assert service.read() == {"success": False}
+    assert service.read() == {"success": True}
+    assert service.read() == {"success": True}
+    assert len(calls) == 2
+
+
 def test_resolve_alert_rewrites_the_file_whole(tmp_path, monkeypatch):
     alerts = tmp_path / "alerts"
     alerts.mkdir()

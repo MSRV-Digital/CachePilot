@@ -198,7 +198,7 @@ Tenant Management:
   restart <tenant>                Restart instance
 
 Monitoring & Statistics:
-  status <tenant>                 Show instance status and statistics
+  status <tenant> [--no-stats]    Show instance status and statistics
   list                            List all instances with statistics
   stats                           Show global statistics and top consumers
   logs <tenant> [lines]           Show container logs
@@ -306,7 +306,7 @@ main() {
             ;;
         status)
             [[ $# -lt 1 ]] && error "Usage: cachepilot status <tenant>"
-            show_tenant_status "$1"
+            show_tenant_status "$1" "${2:-}"
             ;;
         list)
             list_all_tenants

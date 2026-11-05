@@ -53,15 +53,17 @@ health_check_system() {
     local status="${HEALTH_STATUS_HEALTHY}"
     local timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
     
-    local docker_status=$(health_check_docker 2>&1)
-    local docker_code=$?
+    local docker_status
+    local docker_code=0
+    docker_status=$(health_check_docker 2>&1) || docker_code=$?
     if [ $docker_code -ne 0 ]; then
         issues+=("Docker daemon: ${docker_status}")
         status="${HEALTH_STATUS_UNHEALTHY}"
     fi
     
-    local disk_status=$(health_check_disk_space 2>&1)
-    local disk_code=$?
+    local disk_status
+    local disk_code=0
+    disk_status=$(health_check_disk_space 2>&1) || disk_code=$?
     if [ $disk_code -eq 2 ]; then
         issues+=("Disk space critical: ${disk_status}")
         status="${HEALTH_STATUS_UNHEALTHY}"
@@ -72,8 +74,9 @@ health_check_system() {
         fi
     fi
     
-    local cert_status=$(health_check_certificates 2>&1)
-    local cert_code=$?
+    local cert_status
+    local cert_code=0
+    cert_status=$(health_check_certificates 2>&1) || cert_code=$?
     if [ $cert_code -eq 2 ]; then
         issues+=("Certificates critical: ${cert_status}")
         status="${HEALTH_STATUS_UNHEALTHY}"
@@ -88,17 +91,21 @@ health_check_system() {
     local running_tenants=0
     local unhealthy_tenants=()
     
+    local running_names
+    running_names="$(docker ps --format '{{.Names}}')"
+    
     if [ -d "${TENANTS_DIR}" ]; then
         for tenant_dir in "${TENANTS_DIR}"/*; do
             if [ -d "${tenant_dir}" ]; then
                 total_tenants=$((total_tenants + 1))
                 local tenant_name=$(basename "${tenant_dir}")
                 
-                if docker ps --format '{{.Names}}' | grep -q "^redis-${tenant_name}$"; then
+                if grep -qx "redis-${tenant_name}" <<< "${running_names}"; then
                     running_tenants=$((running_tenants + 1))
                     
-                    local tenant_health=$(health_check_tenant "${tenant_name}" 2>&1)
-                    local tenant_code=$?
+                    local tenant_health
+                    local tenant_code=0
+                    tenant_health=$(health_check_tenant "${tenant_name}" 2>&1) || tenant_code=$?
                     if [ $tenant_code -ne 0 ]; then
                         unhealthy_tenants+=("${tenant_name}")
                         warnings+=("Tenant ${tenant_name}: ${tenant_health}")
@@ -178,35 +185,35 @@ health_check_tenant() {
         return 1
     fi
     
-    local container_name="redis-${tenant_name}"
-    if ! docker ps -a --format '{{.Names}}' | grep -q "^${container_name}$"; then
+    local state
+    state=$(docker inspect --format='{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' \
+        "redis-${tenant_name}" 2>/dev/null) || {
         echo "Container not found"
         return 1
-    fi
+    }
     
-    if ! docker ps --format '{{.Names}}' | grep -q "^${container_name}$"; then
+    if [[ "${state}" != running* ]]; then
         echo "Container not running"
         return 1
     fi
     
-    local config_file="${tenant_dir}/config.env"
-    if [ ! -f "${config_file}" ]; then
-        echo "Configuration file missing"
+    if [ "${state#* }" = "unhealthy" ]; then
+        echo "Container health check failed"
         return 1
     fi
     
-    source "${config_file}"
-    
-    if ! docker exec "${container_name}" redis-cli -a "${PASSWORD}" --no-auth-warning ping >/dev/null 2>&1; then
-        echo "Redis not responding to ping"
+    local memory_info
+    memory_info=$(redis_exec "${tenant_name}" INFO memory 2>/dev/null) || memory_info=""
+    if [[ "${memory_info}" != *used_memory:* ]]; then
+        echo "Redis not responding"
         return 1
     fi
     
-    local memory_info=$(docker exec "${container_name}" redis-cli -a "${PASSWORD}" --no-auth-warning INFO memory 2>/dev/null | grep "used_memory:")
-    local used_memory=$(echo "${memory_info}" | cut -d':' -f2 | tr -d '\r\n')
+    local used_memory=$(grep "^used_memory:" <<< "${memory_info}" | cut -d':' -f2 | tr -d '\r\n')
+    local maxmemory=$(tenant_value "${tenant_name}" MAXMEMORY)
     
-    if [ -n "${used_memory}" ] && [ -n "${MAXMEMORY}" ]; then
-        local max_memory_bytes=$((MAXMEMORY * 1024 * 1024))
+    if [ -n "${used_memory}" ] && [ -n "${maxmemory}" ]; then
+        local max_memory_bytes=$((maxmemory * 1024 * 1024))
         local usage_percent=$((used_memory * 100 / max_memory_bytes))
         
         if [ ${usage_percent} -ge ${MEMORY_CRITICAL_PERCENT} ]; then
@@ -216,12 +223,6 @@ health_check_tenant() {
             echo "Memory usage high: ${usage_percent}%"
             return 1
         fi
-    fi
-    
-    local container_health=$(docker inspect --format='{{.State.Health.Status}}' "${container_name}" 2>/dev/null || echo "none")
-    if [ "${container_health}" = "unhealthy" ]; then
-        echo "Container health check failed"
-        return 1
     fi
     
     log_debug "health" "Tenant health check passed" "${tenant_name}"

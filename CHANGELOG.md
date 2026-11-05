@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Maintenance never ran**: Cron jobs logged to a missing folder, so no backup, renewal, or metric job started. Logs now go to `/var/log/cachepilot`.
-- **Maintenance always reported healthy**: Exit codes of the checks were lost, so alerts could not fire.
+- **Maintenance and `/monitoring/health` always reported healthy**: Exit codes of the checks were lost, so alerts could not fire.
+- **Health check marked `tls-only` tenants as not responding**: It pinged the plain port.
 - **Maintenance could stop on cleanup, `update all` stopped after one tenant, renewal stopped after one certificate**: `((n++))` ends a script under `set -e` when `n` is 0.
 - **RedisInsight broke tenant networking**: Enabling it wrote fixed ports and a TLS health check whatever the mode was. There is now one compose writer. Run `install/scripts/migrate-compose-v2.sh <tenant>` for tenants with RedisInsight.
 - **Security mode change switched off persistence**.
@@ -28,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Failed tenant creation left a broken tenant behind**.
 - **API**: `PATCH /tenants/{name}` works and needs both limits. `rotate-password` returns the password. Metrics are read from dated files. `verify-backup` accepts a file name. Long requests no longer block others. Parallel changes are serialized with a lock. `resolve` on alerts is atomic.
 - **Frontend**: The login check now refuses wrong keys. The Health page no longer shows fixed zeros, and shows memory in the right unit.
+
+### Performance
+- `GET /tenants/{name}` skips `docker stats`, which took 2 seconds and whose result the API never used (`status --no-stats`).
+- `health` needs two Docker calls per tenant instead of five.
+- `/monitoring/health` and `/monitoring/stats` share one result for 8 seconds, so open browser tabs cannot stack up slow calls.
 
 ### Changed
 - `cachepilot new` has no password argument, so persistence is now the fifth argument. Passwords are always generated.

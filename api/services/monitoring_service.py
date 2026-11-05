@@ -18,13 +18,39 @@ from pathlib import Path
 import fcntl
 import json
 import os
+import threading
+import time
 from datetime import datetime, timezone
+from functools import wraps
+
+STATUS_CACHE_SECONDS = 8
+
+def cached(seconds: float):
+    """Shares one result between callers, so open browser tabs cannot stack up
+    slow Docker calls. Waiting callers get the result of the call in progress."""
+    def decorate(function):
+        lock = threading.Lock()
+        value = None
+        valid_until = 0.0
+        
+        @wraps(function)
+        def wrapper(self):
+            nonlocal value, valid_until
+            with lock:
+                if time.monotonic() >= valid_until:
+                    value = function(self)
+                    valid_until = time.monotonic() + (seconds if value.get("success") else 0)
+                return value
+        
+        return wrapper
+    return decorate
 
 class MonitoringService:
     def __init__(self):
         """Initialize monitoring service with configuration"""
         self.settings = settings
     
+    @cached(STATUS_CACHE_SECONDS)
     def get_health_status(self) -> Dict[str, Any]:
         success, stdout, stderr = executor.execute("health", "--json")
         
@@ -49,6 +75,7 @@ class MonitoringService:
                 "error": stderr or stdout
             }
     
+    @cached(STATUS_CACHE_SECONDS)
     def get_global_stats(self) -> Dict[str, Any]:
         # Direct Python implementation - much faster than bash subprocess
         import subprocess
@@ -77,7 +104,7 @@ class MonitoringService:
                     ["docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}"],
                     capture_output=True,
                     text=True,
-                    timeout=5,
+                    timeout=15,
                     check=False
                 )
                 
