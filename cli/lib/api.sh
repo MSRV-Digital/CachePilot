@@ -258,6 +258,7 @@ except Exception as e:
         local result=$?
         
         if [ $result -eq 0 ]; then
+            chmod 600 "${temp_file}"
             mv "${temp_file}" "${API_KEY_FILE}"
             success "API key '${key_name}' revoked successfully"
             echo "The key will be automatically invalidated within 30 seconds."

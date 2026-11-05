@@ -511,6 +511,17 @@ def test_resolve_alert_survives_parallel_writes():
 
 # --- Findings 9, 11, 12: API exposure and load -------------------------------
 
+def test_revoking_an_api_key_keeps_the_file_private():
+    path = pathlib.Path("/etc/cachepilot/api-keys.json")
+    keys = json.loads(path.read_text())
+    keys["e2e-revoke-hash"] = {"name": "e2e-revoke", "permissions": ["*"], "created": 0,
+                               "last_used": None, "request_count": 0}
+    path.write_text(json.dumps(keys))
+    cli("api", "key", "revoke", "e2e-revoke")
+    assert "e2e-revoke" not in path.read_text()
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
 def test_api_listens_only_on_localhost():
     assert "127.0.0.1:8000" in sh("ss", "-tln").stdout
     assert "0.0.0.0:8000" not in sh("ss", "-tln").stdout
