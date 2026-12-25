@@ -8,7 +8,7 @@ This project is designed for hosting providers, agencies, and developers who nee
 
 ---
 
-**Author:** Patrick Schlesinger, MSRV Digital  
+**Author:** Patrick Schlesinger, CMS ADMINS  
 **Version:** 2.1.2-Beta  
 **Status:** Beta - Active Development  
 **Redis Version:** 7 (stable)  
@@ -663,7 +663,7 @@ CachePilot:
 - Is not an official Redis product or service
 - Has no commercial or organizational relationship with Redis Ltd.
 - Does not imply any endorsement by Redis Ltd. or the Redis project
-- Is independently developed and maintained by MSRV Digital
+- Is independently developed and maintained by CMS ADMINS
 
 All trademarks, service marks, trade names, product names, and logos are the property of their respective owners. The use of any trademark on this site does not imply any affiliation with or endorsement by the trademark owner.
 
