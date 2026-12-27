@@ -1,4 +1,6 @@
 import json
+import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -144,18 +146,6 @@ def test_status_results_are_shared_and_failures_are_not_kept():
     assert len(calls) == 2
 
 
-def test_status_is_the_tenant_status_not_the_last_section():
-    output = """Status: RUNNING
-
-Certificate:
-  Status: OK
-
-RedisInsight:
-  Status: ENABLED
-"""
-    assert tenant_module.tenant_service._parse_status(output)["status"] == "RUNNING"
-
-
 def test_cli_colors_do_not_reach_clients():
     from api.utils.executor import ANSI_CODES
     assert ANSI_CODES.sub("", "\x1b[0;31m[ERROR]\x1b[0m exists") == "[ERROR] exists"
@@ -192,3 +182,137 @@ def test_cgroup_memory_leaves_out_file_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(monitoring_module, "CGROUP_ROOT", tmp_path)
     assert monitoring_module.cgroup_memory("abc") == 70
     assert monitoring_module.cgroup_memory("gone") is None
+
+
+INFO = """# Server\r
+uptime_in_seconds:93784\r
+connected_clients:3\r
+used_memory:1048576\r
+used_memory_peak:2147483648\r
+total_commands_processed:77\r
+keyspace_hits:3\r
+keyspace_misses:1\r
+evicted_keys:0\r
+db0:keys=12,expires=0,avg_ttl=0\r
+"""
+
+
+@pytest.fixture
+def shop(monkeypatch, tmp_path):
+    (tmp_path / "shop").mkdir()
+    (tmp_path / "shop" / "config.env").write_text(
+        "SECURITY_MODE=plain-only\nPORT_TLS=\nPORT_PLAIN=7600\nPASSWORD=pw=1\nMAXMEMORY=64\nDOCKER_LIMIT=128\n")
+    monkeypatch.setattr(tenant_module.tenant_service, "settings", SimpleNamespace(
+        tenants_dir=str(tmp_path), config_dir=str(tmp_path), ca_dir=str(tmp_path)))
+    answer = SimpleNamespace(stdout=INFO, stderr="", calls=[])
+
+    def run(command, env=None, **kwargs):
+        answer.calls.append(command)
+        assert env["REDISCLI_AUTH"] == "pw=1" and "pw=1" not in command
+        return subprocess.CompletedProcess(command, 0, answer.stdout, answer.stderr)
+
+    monkeypatch.setattr(tenant_module.subprocess, "run", run)
+    return answer
+
+
+def test_tenant_status_from_redis_info(shop):
+    data = tenant_module.tenant_service.get_tenant("shop")["data"]
+    assert (data["status"], data["port"], data["uptime_seconds"]) == ("running", "7600", 93784)
+    assert (data["memory_used"], data["memory_peak"], data["hit_rate"]) == ("1.00MB", "2.00GB", "75.00%")
+    assert (data["keys"], data["clients"], data["total_commands"]) == ("12", "3", "77")
+    assert tenant_module.tenant_service.get_handover_info("shop")["data"]["status"] == "RUNNING"
+
+
+@pytest.mark.parametrize("stderr,status", [
+    ("Error response from daemon: No such container: redis-shop", "stopped"),
+    ("Error response from daemon: Container abc is not running", "stopped"),
+    ("Could not connect to Redis", "unknown")])
+def test_tenant_status_without_redis(shop, stderr, status):
+    shop.stdout, shop.stderr = "", stderr
+    data = tenant_module.tenant_service.get_tenant("shop")["data"]
+    assert (data["status"], data["memory_used"], data["keys"], data["hit_rate"]) == (status, "N/A", "0", "N/A")
+
+
+def test_delete_needs_force(monkeypatch):
+    calls = fake_cli(monkeypatch, tenant_module)
+    assert tenant_module.tenant_service.delete_tenant("shop")["success"] is False and calls == []
+    assert tenant_module.tenant_service.delete_tenant("shop", True)["success"]
+    assert calls == [("rm", "shop", "--force")]
+
+
+def test_insight_enable_returns_the_login_not_the_redis_password(monkeypatch):
+    fake_cli(monkeypatch, tenant_module, stdout="""Status: RUNNING
+
+Access URLs:
+  Public: https://example.com:8300
+  Internal: https://10.0.0.1:8300
+
+Login Credentials:
+  Username: admin
+  Password: login
+
+Redis Connection (for RedisInsight):
+  Host: redis-shop
+  Password: redis
+""")
+    insight = tenant_module.tenant_service.enable_redisinsight("shop")["data"]["redisinsight"]
+    assert (insight["password"], insight["port"], insight["status"]) == ("login", 8300, "running")
+
+
+def test_verify_refuses_paths(monkeypatch):
+    calls = fake_cli(monkeypatch, backup_module)
+    assert backup_module.backup_service.verify_backup("/etc/x.tar.gz")["success"] is False and calls == []
+
+
+def test_unreadable_key_file_keeps_the_keys_and_is_not_overwritten(tmp_path):
+    from api.auth import APIKeyManager
+    path = tmp_path / "keys.json"
+    manager = APIKeyManager(str(path))
+    key = manager.generate_key("one")
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert len(APIKeyManager(str(path)).keys) == 1
+    path.write_text('{"broken')
+    manager.load_keys()
+    assert manager.validate_key(key)
+    for broken in (manager, APIKeyManager(str(path))):
+        with pytest.raises(RuntimeError):
+            broken.generate_key("two")
+    assert path.read_text() == '{"broken'
+
+
+def slow_cli(tmp_path, seconds):
+    from api.utils.executor import CommandExecutor
+    script = tmp_path / "cli"
+    script.write_text(f'#!/bin/bash\nsleep {seconds}\necho "$AUDIT_USER" > {tmp_path}/done\n')
+    script.chmod(0o755)
+    executor = CommandExecutor(str(script))
+    return executor, tmp_path / "done"
+
+
+def test_a_change_finishes_after_a_timeout_but_a_read_is_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr("api.utils.executor.settings", SimpleNamespace(redis_mgr_path=str(tmp_path)))
+    executor, done = slow_cli(tmp_path, 1)
+    assert executor.execute("health", timeout=0.2)[0] is False
+    time.sleep(1.5)
+    assert not done.exists()
+    ok, _, error = executor.execute("restore", "shop", timeout=0.2)
+    assert not ok and "background" in error
+    time.sleep(1.5)
+    assert done.read_text() == "api\n"
+
+
+def test_requests_carry_the_key_name_and_the_security_headers(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from api import auth, main
+    from api.utils.executor import audit_user
+    manager = auth.APIKeyManager(str(tmp_path / "keys.json"))
+    key = manager.generate_key("ci$bot")
+    monkeypatch.setattr(auth, "api_key_manager", manager)
+    seen = []
+    monkeypatch.setattr(tenant_module.tenant_service, "start_tenant",
+                        lambda name: seen.append(audit_user.get()) or {"success": True, "message": ""})
+    client = TestClient(main.app)
+    assert client.post("/api/v1/tenants/shop/start", headers={"X-API-Key": key}).status_code == 200
+    assert seen == ["api:cibot"]
+    refused = client.get("/api/v1/tenants?x=<script")
+    assert refused.status_code == 400 and refused.headers["X-Content-Type-Options"] == "nosniff"

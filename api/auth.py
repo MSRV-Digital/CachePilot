@@ -15,6 +15,7 @@ from fastapi import Request, Security, HTTPException, status
 from fastapi.security import APIKeyHeader
 from typing import Dict, List, Optional
 import json
+import re
 import hashlib
 import secrets
 import time
@@ -24,6 +25,7 @@ import logging
 from pathlib import Path
 from api.config import settings
 from api.middleware.security import get_client_ip, log_security_event
+from api.utils.executor import audit_user
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +59,10 @@ class APIKeyManager:
             logger.error(f"Error checking file permissions: {e}")
             return False
     
-    def load_keys(self):
+    def load_keys(self) -> bool:
+        """Returns False if the file could not be read. The known keys then stay valid,
+        so one failed read does not lock everybody out."""
+        self._last_load_time = time.time()
         try:
             if Path(self.key_file).exists():
                 self._verify_file_permissions()
@@ -66,11 +71,10 @@ class APIKeyManager:
                     self.keys = json.load(f)
                 
                 logger.info(f"Loaded {len(self.keys)} API keys from {self.key_file}")
-            self._last_load_time = time.time()
+            return True
         except Exception as e:
             logger.error(f"Error loading API keys: {e}")
-            self.keys = {}
-            self._last_load_time = time.time()
+            return False
     
     def _should_reload(self) -> bool:
         return (time.time() - self._last_load_time) > self._cache_ttl
@@ -80,18 +84,21 @@ class APIKeyManager:
             self.load_keys()
     
     def save_keys(self):
+        """Replaces the file in one step, so a reader never sees half of it."""
         Path(self.key_file).parent.mkdir(parents=True, exist_ok=True)
         
-        with open(self.key_file, 'w') as f:
+        temp_file = f"{self.key_file}.tmp"
+        Path(temp_file).unlink(missing_ok=True)
+        with open(os.open(temp_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
             json.dump(self.keys, f, indent=2)
-        
-        try:
-            os.chmod(self.key_file, 0o600)
-            logger.info("API key file saved with secure permissions (0o600)")
-        except Exception as e:
-            logger.error(f"Failed to set secure permissions on API key file: {e}")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_file, self.key_file)
     
     def generate_key(self, name: str, permissions: List[str] = None) -> str:
+        if not self.load_keys():
+            raise RuntimeError(f"{self.key_file} is not readable, a new key would erase the existing ones")
+        
         key = secrets.token_urlsafe(32)
         key_hash = hashlib.sha256(key.encode()).hexdigest()
         
@@ -134,6 +141,10 @@ class APIKeyManager:
     
     def _log_failed_attempt(self, ip_address: str, reason: str):
         now = time.time()
+        
+        # shortcut: forgets all counters at once, use a real cache if they ever block anyone
+        if len(self._failed_attempts) > 1000:
+            self._failed_attempts.clear()
         
         if ip_address not in self._failed_attempts:
             self._failed_attempts[ip_address] = []
@@ -195,7 +206,8 @@ class RateLimiter:
 api_key_manager = APIKeyManager()
 rate_limiter = RateLimiter()
 
-def get_api_key(request: Request, api_key: str = Security(api_key_header)) -> dict:
+# async, so that the endpoint sees the audit_user set here
+async def get_api_key(request: Request, api_key: str = Security(api_key_header)) -> dict:
     if not api_key:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -215,4 +227,5 @@ def get_api_key(request: Request, api_key: str = Security(api_key_header)) -> di
             detail="Rate limit exceeded"
         )
     
+    audit_user.set("api:" + re.sub(r'[^A-Za-z0-9._ -]', '', key_data.get("name", "")))
     return key_data

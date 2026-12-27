@@ -36,11 +36,14 @@ app = FastAPI(
     version="2.1.2-Beta",
     docs_url="/api/docs" if settings.debug else None,
     redoc_url="/api/redoc" if settings.debug else None,
-    openapi_url="/openapi.json" if settings.debug else None,
+    openapi_url="/api/openapi.json" if settings.debug else None,
 )
 
-app.add_middleware(SecurityHeadersMiddleware)
-app.add_middleware(RateLimitMiddleware, default_limit=100, default_window=60)
+app.add_middleware(
+    RateLimitMiddleware,
+    default_limit=settings.rate_limit_requests,
+    default_window=settings.rate_limit_window,
+)
 app.add_middleware(RequestValidationMiddleware)
 app.add_middleware(ContentSecurityMiddleware)
 
@@ -51,6 +54,9 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
     allow_headers=["Content-Type", "Authorization", "X-API-Key"],
 )
+
+# The last one is the outermost, so refused requests get the headers too
+app.add_middleware(SecurityHeadersMiddleware)
 
 @app.middleware("http")
 async def add_process_time_header(request: Request, call_next):

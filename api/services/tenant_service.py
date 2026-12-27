@@ -12,14 +12,45 @@ License: MIT
 Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 """
 
-from typing import Dict, Any
+from typing import Dict, Any, Tuple
 from api.utils.executor import executor
 from api.config import settings
 from api.models import TenantCreateRequest, TenantUpdateRequest
+import os
 import re
 import logging
+import subprocess
 
 logger = logging.getLogger(__name__)
+
+def format_bytes(value: int) -> str:
+    """Same format as format_bytes in the CLI."""
+    for size, unit in ((1024 ** 3, "GB"), (1024 ** 2, "MB"), (1024, "KB")):
+        if value >= size:
+            return f"{value / size:.2f}{unit}"
+    return f"{value}B"
+
+def read_redis_info(name: str, config: Dict[str, str]) -> Tuple[str, Dict[str, str]]:
+    """Asks Redis directly, because the web interface polls this and the CLI needs
+    several times as long. Returns the state of the tenant and the INFO values."""
+    args = ["-p", "6380", "--tls", "--cacert", "/certs/ca.crt", "--cert", "/certs/redis.crt", "--key", "/certs/redis.key"]
+    if config.get("SECURITY_MODE") == "plain-only":
+        args = ["-p", "6379"]
+    
+    try:
+        result = subprocess.run(
+            ["docker", "exec", "-e", "REDISCLI_AUTH", f"redis-{name}", "redis-cli", *args, "INFO"],
+            env={**os.environ, "REDISCLI_AUTH": config.get("PASSWORD", "")},
+            capture_output=True, text=True, timeout=5
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        logger.warning(f"Could not read Redis status of {name}: {type(e).__name__}")
+        return "unknown", {}
+    
+    if "is not running" in result.stderr or "No such container" in result.stderr:
+        return "stopped", {}
+    info = dict(line.split(":", 1) for line in result.stdout.splitlines() if ":" in line)
+    return ("running", info) if "used_memory" in info else ("unknown", {})
 
 class TenantService:
     def __init__(self):
@@ -78,40 +109,10 @@ class TenantService:
                     key, value = line.split('=', 1)
                     config[key] = value
         
-        success, stdout, stderr = executor.execute("status", name, "--no-stats")
-        status_info = self._parse_status(stdout) if success else {}
-        
-        cli_status = status_info.get('redis_statistics_status', status_info.get('status', 'unknown')).lower()
-        if 'running' in cli_status or 'ok' in cli_status or cli_status == 'healthy':
-            status = 'running'
-        elif 'stopped' in cli_status:
-            status = 'stopped'
-        else:
-            status = 'unknown'
-        
-        # Parse uptime - now comes from Redis Statistics section
-        uptime_seconds = 0
-        uptime_str = status_info.get('redis_statistics_uptime', '0')
-        try:
-            if uptime_str and uptime_str != 'N/A':
-                # Handle formats like "12m", "12h", "18h 34m"
-                parts = uptime_str.split()
-                for part in parts:
-                    part = part.strip()
-                    if 'd' in part:
-                        days = int(part.replace('d', ''))
-                        uptime_seconds += days * 86400
-                    elif 'h' in part:
-                        hours = int(part.replace('h', ''))
-                        uptime_seconds += hours * 3600
-                    elif 'm' in part:
-                        minutes = int(part.replace('m', ''))
-                        uptime_seconds += minutes * 60
-                    elif 's' in part:
-                        seconds = int(part.replace('s', ''))
-                        uptime_seconds += seconds
-        except (ValueError, AttributeError):
-            uptime_seconds = 0
+        status, info = read_redis_info(name, config)
+        hits = int(info.get('keyspace_hits', 0))
+        misses = int(info.get('keyspace_misses', 0))
+        keys = re.match(r'keys=(\d+)', info.get('db0', ''))
         
         security_mode = config.get('SECURITY_MODE', 'tls-only')
         persistence_mode = config.get('PERSISTENCE_MODE', 'persistent')
@@ -126,18 +127,18 @@ class TenantService:
             "port_tls": port_tls,
             "port_plain": port_plain,
             "status": status,
-            "memory_used": status_info.get('redis_statistics_memory_used', status_info.get('memory_used', 'N/A')),
-            "clients": status_info.get('redis_statistics_connected_clients', status_info.get('connected_clients', '0')),
-            "keys": status_info.get('redis_statistics_total_keys', status_info.get('total_keys', '0')),
-            "uptime_seconds": uptime_seconds,
+            "memory_used": format_bytes(int(info['used_memory'])) if info else 'N/A',
+            "clients": info.get('connected_clients', '0'),
+            "keys": keys.group(1) if keys else '0',
+            "uptime_seconds": int(info.get('uptime_in_seconds', 0)),
             "maxmemory": int(config.get('MAXMEMORY', '256')),
             "docker_limit": int(config.get('DOCKER_LIMIT', '512')),
-            "total_commands": status_info.get('redis_statistics_total_commands', '0'),
-            "keyspace_hits": status_info.get('redis_statistics_keyspace_hits', '0'),
-            "keyspace_misses": status_info.get('redis_statistics_keyspace_misses', '0'),
-            "hit_rate": status_info.get('redis_statistics_hit_rate', 'N/A'),
-            "memory_peak": status_info.get('redis_statistics_memory_peak', 'N/A'),
-            "evicted_keys": status_info.get('redis_statistics_evicted_keys', '0')
+            "total_commands": info.get('total_commands_processed', '0'),
+            "keyspace_hits": str(hits),
+            "keyspace_misses": str(misses),
+            "hit_rate": f"{hits / (hits + misses) * 100:.2f}%" if hits + misses else 'N/A',
+            "memory_peak": format_bytes(int(info['used_memory_peak'])) if info else 'N/A',
+            "evicted_keys": info.get('evicted_keys', '0')
         }
         
         return {
@@ -228,10 +229,14 @@ class TenantService:
         }
     
     def delete_tenant(self, name: str, force: bool = False) -> Dict[str, Any]:
-        if force:
-            success, stdout, stderr = executor.execute("rm", name, "--force")
-        else:
-            success, stdout, stderr = executor.execute("rm", name)
+        # The CLI would wait for a typed answer
+        if not force:
+            return {
+                "success": False,
+                "message": "Failed to delete tenant",
+                "error": "Deleting removes all data of the tenant. Confirm with force=true."
+            }
+        success, stdout, stderr = executor.execute("rm", name, "--force")
         
         if success:
             return {
@@ -445,8 +450,7 @@ Contact: {org_name}
 Email: {contact_email}
 """
         
-        success, stdout, stderr = executor.execute("status", name, "--no-stats")
-        tenant_status = self._parse_status(stdout) if success else {}
+        status, _ = read_redis_info(name, config)
         
         handover_dir = tenant_dir / 'handover'
         handover_file = handover_dir / f'{name}-handover.zip'
@@ -460,7 +464,7 @@ Email: {contact_email}
             "server_url": server_url,
             "password": password,
             "ca_certificate": ca_certificate,
-            "status": tenant_status.get('status', 'unknown'),
+            "status": "unknown" if status == "unknown" else status.upper(),
             "handover_package": str(handover_file) if handover_file.exists() else None,
             "credentials_text": credentials_text
         }
@@ -531,16 +535,11 @@ Email: {contact_email}
         success, stdout, stderr = executor.execute("insight-enable", name)
         
         if success:
-            # Parse output to get credentials
-            status_info = self._parse_redisinsight_output(stdout)
-            return {
-                "success": True,
-                "message": f"RedisInsight enabled for tenant {name}",
-                "data": {
-                    "tenant": name,
-                    "redisinsight": status_info
-                }
-            }
+            # The enable output is empty if it was already enabled
+            result = self.get_redisinsight_status(name)
+            if result["success"]:
+                result["message"] = f"RedisInsight enabled for tenant {name}"
+            return result
         else:
             return {
                 "success": False,
@@ -585,42 +584,6 @@ Email: {contact_email}
                 "message": "Failed to get RedisInsight status",
                 "error": stderr or stdout or "Status retrieval failed"
             }
-    
-    def _parse_redisinsight_output(self, output: str) -> Dict[str, Any]:
-        """Parse RedisInsight enable output to extract credentials"""
-        # Strip ANSI escape codes
-        ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
-        output = ansi_escape.sub('', output)
-        
-        result = {
-            "enabled": True,
-            "port": None,
-            "public_url": None,
-            "internal_url": None,
-            "username": None,
-            "password": None,
-            "status": "running"
-        }
-        
-        lines = output.split('\n')
-        for line in lines:
-            line = line.strip()
-            if 'Public URL:' in line or 'Public:' in line:
-                url = line.split(':', 1)[1].strip() if ':' in line else None
-                result["public_url"] = url
-                if url and ':' in url:
-                    try:
-                        result["port"] = int(url.split(':')[-1])
-                    except:
-                        pass
-            elif 'Internal URL:' in line or 'Internal:' in line:
-                result["internal_url"] = line.split(':', 1)[1].strip() if ':' in line else None
-            elif 'Username:' in line:
-                result["username"] = line.split(':', 1)[1].strip() if ':' in line else None
-            elif 'Password:' in line:
-                result["password"] = line.split(':', 1)[1].strip() if ':' in line else None
-        
-        return result
     
     def _parse_redisinsight_status(self, output: str) -> Dict[str, Any]:
         """Parse RedisInsight status output"""
@@ -685,44 +648,4 @@ Email: {contact_email}
         
         return result
     
-    def _parse_status(self, output: str) -> Dict[str, Any]:
-        # Strip ANSI escape codes
-        ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
-        output = ansi_escape.sub('', output)
-        
-        lines = output.strip().split('\n')
-        status = {}
-        current_section = None
-        
-        for line in lines:
-            # Check for indentation BEFORE stripping
-            is_indented = line.startswith('  ')
-            line = line.strip()
-            
-            if not line or line.startswith('='):
-                continue
-            
-            # Detect section headers (lines ending with : and no other :)
-            if line.endswith(':') and line.count(':') == 1:
-                current_section = line[:-1].lower().replace(' ', '_')
-                continue
-            
-            # Parse key-value pairs
-            if ':' in line:
-                key, value = line.split(':', 1)
-                clean_key = key.strip().lower().replace(' ', '_')
-                clean_value = value.strip()
-                
-                # Store with section prefix if in a section and indented
-                if current_section and is_indented:
-                    full_key = f"{current_section}_{clean_key}"
-                    status[full_key] = clean_value
-                
-                # Also store without prefix. The first value wins, because later
-                # sections repeat keys: "Status:" also appears for the certificate
-                # and for RedisInsight.
-                status.setdefault(clean_key, clean_value)
-        
-        return status
-
 tenant_service = TenantService()

@@ -112,6 +112,15 @@ class BackupService:
         }
     
     def verify_backup(self, backup_file: str) -> Dict[str, Any]:
+        try:
+            validate_backup_name(backup_file)
+        except ValidationError as e:
+            return {
+                "success": False,
+                "message": "Invalid backup file",
+                "error": str(e)
+            }
+        
         success, stdout, stderr = executor.execute("verify-backup", backup_file)
         
         if success:

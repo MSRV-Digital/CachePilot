@@ -12,7 +12,7 @@ License: MIT
 Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 """
 
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List
 import yaml
 import os
@@ -21,13 +21,11 @@ from pathlib import Path
 class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = 8000
-    api_workers: int = 4
-    api_reload: bool = False
     
     api_key_file: str = "/etc/cachepilot/api-keys.json"
-    rate_limit_requests: int = 100
+    rate_limit_requests: int = 600
     rate_limit_window: int = 60
-    cors_origins: List[str] = ["*"]
+    cors_origins: List[str] = []
     
     redis_mgr_cli: str = "/opt/cachepilot/cli/cachepilot"
     base_dir: str = "/opt/cachepilot"
@@ -38,17 +36,10 @@ class Settings(BaseSettings):
     backups_dir: str = "/var/cachepilot/backups"
     logs_dir: str = "/var/log/cachepilot"
     
-    log_level: str = "INFO"
-    access_log: bool = True
-    error_log: str = "/var/log/cachepilot/api-error.log"
-    access_log_file: str = "/var/log/cachepilot/api-access.log"
-    
     environment: str = "production"
     debug: bool = False
     
-    class Config:
-        env_file = "/etc/cachepilot/.env"
-        case_sensitive = False
+    model_config = SettingsConfigDict(env_file="/etc/cachepilot/.env", extra="ignore")
     
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -69,9 +60,6 @@ class Settings(BaseSettings):
                     self.ca_dir = paths.get('ca_dir', self.ca_dir)
                     self.backups_dir = paths.get('backups_dir', self.backups_dir)
                     self.logs_dir = paths.get('logs_dir', self.logs_dir)
-                    
-                    self.error_log = f"{self.logs_dir}/api-error.log"
-                    self.access_log_file = f"{self.logs_dir}/api-access.log"
             
             except Exception as e:
                 print(f"Warning: Could not load system configuration from YAML: {e}")
@@ -93,8 +81,6 @@ class Settings(BaseSettings):
             if 'server' in config:
                 self.api_host = config['server'].get('host', self.api_host)
                 self.api_port = config['server'].get('port', self.api_port)
-                self.api_workers = config['server'].get('workers', self.api_workers)
-                self.api_reload = config['server'].get('reload', self.api_reload)
             
             if 'security' in config:
                 self.api_key_file = config['security'].get('api_key_file', self.api_key_file)
@@ -104,14 +90,6 @@ class Settings(BaseSettings):
             
             if 'paths' in config:
                 self.redis_mgr_cli = config['paths'].get('redis_mgr_cli', self.redis_mgr_cli)
-            
-            if 'logging' in config:
-                self.log_level = config['logging'].get('level', self.log_level)
-                self.access_log = config['logging'].get('access_log', self.access_log)
-                if 'error_log' in config['logging']:
-                    self.error_log = config['logging']['error_log']
-                if 'access_log_file' in config['logging']:
-                    self.access_log_file = config['logging']['access_log_file']
             
             if 'environment' in config:
                 self.environment = config['environment'].get('type', self.environment)
@@ -132,8 +110,6 @@ class Settings(BaseSettings):
             self.backups_dir = os.getenv('BACKUPS_DIR')
         if os.getenv('LOGS_DIR'):
             self.logs_dir = os.getenv('LOGS_DIR')
-            self.error_log = f"{self.logs_dir}/api-error.log"
-            self.access_log_file = f"{self.logs_dir}/api-access.log"
     
     @property
     def redis_mgr_path(self) -> str:
