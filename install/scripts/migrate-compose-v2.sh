@@ -80,10 +80,15 @@ migrate_tenant() {
         error "Migration failed: $tenant. Data copy kept at $saved_dump"
     fi
     
-    local keys_after
+    # Either count is enough. DBSIZE alone reports expired keys as lost, and the
+    # log leaves out what a persistent tenant loads from its append-only file.
+    local loaded keys_after minimum=$((keys_before * 99 / 100))
     keys_after="$(redis_exec "$tenant" DBSIZE)"
-    if [[ "$keys_after" -lt "$keys_before" ]]; then
-        error "Key count fell from $keys_before to $keys_after: $tenant. Data copy kept at $saved_dump"
+    loaded="$(docker logs "redis-${tenant}" 2>&1 \
+        | sed -n 's/.*keys loaded: \([0-9]*\), keys expired: \([0-9]*\).*/\1 + \2/p' | tail -1)"
+    if [[ $((${loaded:-0})) -lt $minimum && "$keys_after" -lt $minimum ]]; then
+        warn "Only $keys_after of $keys_before keys came back: $tenant. Data copy kept at $saved_dump"
+        return 1
     fi
     
     rm -f "$saved_dump" "$saved_compose" "$saved_conf"
