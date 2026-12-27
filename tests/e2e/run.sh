@@ -22,7 +22,7 @@ DIST="$CACHE/dist-$$"
 rm -rf "$DIST" "$CACHE/fe-$$"
 mkdir -p "$DIST" "$CACHE/fe-$$"
 tar -C "$SRC/frontend" --exclude=node_modules --exclude=dist -cf - . | tar -C "$CACHE/fe-$$" -xf -
-docker run --rm -v "$CACHE/fe-$$:/src" -v "$DIST:/out" -w /src node:20-bookworm-slim \
+docker run --rm -v "$CACHE/fe-$$:/src" -v "$DIST:/out" -w /src node:24-bookworm-slim \
     sh -c 'npm ci --silent && npm run build --silent && cp -r dist/. /out/' >/dev/null
 rm -rf "$CACHE/fe-$$"
 

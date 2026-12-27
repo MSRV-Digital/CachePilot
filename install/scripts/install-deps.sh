@@ -226,34 +226,8 @@ read -p "Install Node.js and npm? (y/N): " INSTALL_OPTIONAL
 INSTALL_OPTIONAL=${INSTALL_OPTIONAL:-N}
 
 if [[ "$INSTALL_OPTIONAL" =~ ^[Yy]$ ]]; then
-    OPTIONAL_PACKAGES=()
-    
-    if ! command -v node &> /dev/null; then
-        echo -e "${YELLOW}Installing nodejs...${NC}"
-        OPTIONAL_PACKAGES+=(nodejs)
-    fi
-    
-    if ! command -v npm &> /dev/null; then
-        echo -e "${YELLOW}Installing npm...${NC}"
-        OPTIONAL_PACKAGES+=(npm)
-    fi
-    
-    if [ ${#OPTIONAL_PACKAGES[@]} -gt 0 ]; then
-        echo ""
-        echo "Installing optional packages: ${OPTIONAL_PACKAGES[*]}"
-        
-        # Wait for any existing apt/dpkg processes to complete
-        if ! wait_for_apt_lock; then
-            echo -e "${RED}✗${NC} Cannot proceed with optional package installation"
-            echo "You can install Node.js manually later:"
-            echo "  sudo apt-get install -y nodejs npm"
-        else
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${OPTIONAL_PACKAGES[@]}"
-            echo -e "${GREEN}✓${NC} Optional packages installed"
-        fi
-    else
-        echo -e "${GREEN}✓${NC} Optional packages already installed"
-    fi
+    bash "$(dirname "${BASH_SOURCE[0]}")/install-node.sh" || \
+        echo -e "${YELLOW}⚠${NC} Node.js was not installed. Install version 24 from https://nodejs.org and run the installer again."
 fi
 
 echo ""

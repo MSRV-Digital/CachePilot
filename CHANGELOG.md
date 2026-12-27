@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **All dependencies updated**: React 19, React Router 7, Vite 8, Tailwind 4 and TypeScript 7 in the web interface, and current FastAPI, Starlette, Pydantic and Uvicorn in the API. This closes the known vulnerabilities in React Router, Starlette and python-dotenv.
+- **Node.js**: The build needs Node.js 20.19 or newer. Installer and upgrade now install version 24 if the system has an older one, because Debian 12 and Ubuntu only ship older ones.
+
 ### Security
 - **Command injection in backups**: A tenant name reached a Bash script as root. Backups now run through the checked CLI path.
 - **Restore could touch any path**: Tenant names and backup files are now checked, only a tenant's own backups can be restored, and archives with unsafe paths are refused.

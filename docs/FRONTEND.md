@@ -20,16 +20,16 @@ This guide covers the React-based frontend for CachePilot.
 ## Overview
 
 The CachePilot frontend is a modern React application built with:
-- **React 18** - UI framework
+- **React 19** - UI framework
 - **TypeScript** - Type-safe development
 - **Vite** - Fast build tool
-- **Tailwind CSS** - Utility-first CSS framework
+- **Tailwind CSS 4** - Utility-first CSS framework
 - **React Query** - Data fetching and caching
 - **Axios** - HTTP client
 
 ## Prerequisites
 
-- Node.js 20.19+ or 22.12+ (Vite 7 does not support older versions)
+- Node.js 20.19+ or 22.12+ (Vite 8 does not support older versions)
 - Running CachePilot API
 - API key for authentication
 
@@ -56,7 +56,6 @@ frontend/
 ├── package.json          # Dependencies and scripts
 ├── tsconfig.json         # TypeScript configuration
 ├── vite.config.ts        # Vite build configuration
-├── tailwind.config.js    # Tailwind CSS configuration
 ├── .env.example          # Environment variables template
 ├── public/favicon.svg
 └── src/

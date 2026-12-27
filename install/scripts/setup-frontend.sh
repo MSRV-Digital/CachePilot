@@ -23,31 +23,10 @@ echo "Setting up CachePilot Frontend..."
 BASE_DIR="/opt/cachepilot"
 FRONTEND_DIR="$BASE_DIR/frontend"
 
-# Check if Node.js is installed
-if ! command -v node &> /dev/null; then
-    echo -e "${RED}✗${NC} Node.js not found"
-    echo "Please install Node.js 18+ and npm"
-    exit 1
-fi
-
-if ! command -v npm &> /dev/null; then
-    echo -e "${RED}✗${NC} npm not found"
-    echo "Please install npm"
-    exit 1
-fi
-
-echo -e "${GREEN}✓${NC} Node.js $(node --version) found"
-echo -e "${GREEN}✓${NC} npm $(npm --version) found"
-
-# Check Node.js version
-NODE_VERSION=$(node --version | sed 's/v//' | cut -d. -f1)
-if [ "$NODE_VERSION" -lt 18 ]; then
-    echo -e "${YELLOW}⚠${NC} Node.js version $NODE_VERSION is below recommended 18+"
-    read -p "Continue anyway? (y/N): " CONTINUE
-    if [[ ! "$CONTINUE" =~ ^[Yy]$ ]]; then
-        exit 1
-    fi
-fi
+# Upgrades from older releases still have the Node.js 18 of the distribution.
+bash "$BASE_DIR/install/scripts/install-node.sh" || exit 1
+hash -r
+echo -e "${GREEN}✓${NC} Node.js $(node --version), npm $(npm --version)"
 
 # Navigate to frontend directory
 cd "$FRONTEND_DIR"
@@ -64,7 +43,7 @@ echo -e "${GREEN}✓${NC} Frontend directory found"
 echo ""
 echo "Installing frontend dependencies..."
 echo "(This may take a few minutes)"
-npm install
+npm ci
 
 if [ $? -eq 0 ]; then
     echo -e "${GREEN}✓${NC} Dependencies installed"

@@ -59,7 +59,7 @@ check_command "systemctl" "true" ""
 
 echo
 echo "Optional Dependencies:"
-check_command "node" "false" "18" || true
+check_command "node" "false" "20.19" || true
 check_command "npm" "false" "9" || true
 check_command "yq" "false" "4" || true
 check_command "zip" "false" "" || true

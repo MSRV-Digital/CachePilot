@@ -362,7 +362,7 @@ CachePilot includes an optional React-based web frontend for visual management a
 The frontend is installed by default during system installation. If you skipped it:
 
 **Prerequisites:**
-- Node.js 18+ and npm must be installed
+- Node.js 20.19+ or 22.12+ (the installer offers version 24)
 - nginx web server (installed automatically)
 
 **Installation Steps:**

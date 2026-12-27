@@ -1,6 +1,23 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+
+@theme {
+  --color-gray-100: #f5f5f5;
+  --color-gray-200: #e5e5e5;
+  --color-gray-300: #d4d4d4;
+  --color-gray-400: #a3a3a3;
+  --color-gray-500: #737373;
+  --color-gray-600: #525252;
+  --color-gray-700: #404040;
+  --color-gray-800: #262626;
+  --color-gray-900: #171717;
+
+  /* Status colors, the only exception to monochrome. Dark enough to read as text. */
+  --color-status-running: #15803d;
+  --color-status-stopped: #b91c1c;
+  --color-status-warning: #a16207;
+
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
 
 @layer base {
   * {
@@ -16,25 +33,37 @@
   }
 
   :focus-visible {
-    @apply outline outline-2 outline-offset-2 outline-gray-900;
+    @apply outline-2 outline-offset-2 outline-gray-900;
+  }
+
+  /* Tailwind resets both of these browser defaults. */
+  dialog {
+    margin: auto;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
   }
 }
 
 @layer components {
-  .btn {
+  .btn,
+  .btn-primary,
+  .btn-danger,
+  .btn-icon {
     @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md px-3 py-2 border border-gray-300 bg-white text-gray-900 text-sm font-medium hover:bg-gray-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
   .btn-primary {
-    @apply btn bg-gray-900 text-white border-gray-900 hover:bg-gray-700;
+    @apply bg-gray-900 text-white border-gray-900 hover:bg-gray-700;
   }
 
   .btn-danger {
-    @apply btn border-status-stopped text-status-stopped hover:bg-status-stopped hover:text-white;
+    @apply border-status-stopped text-status-stopped hover:bg-status-stopped hover:text-white;
   }
 
   .btn-icon {
-    @apply btn p-2 text-gray-600 hover:text-gray-900;
+    @apply p-2 text-gray-600 hover:text-gray-900;
   }
 
   .input {
