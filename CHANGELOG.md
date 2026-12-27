@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Backups no longer block a tenant**: They used `SAVE`, which stopped all clients for about half a second per 350 MB. Data now comes from a forked process.
+- **One Redis IO thread instead of four**: On a 4-core server this more than doubled the throughput with 50 clients and cut the longest delays from about 50 ms to 5 ms. Existing tenants get this and the next two settings with `install/scripts/migrate-compose-v2.sh <tenant>`.
+- **Idle connections stay open for an hour instead of one minute**, so persistent connections do not have to reconnect.
+- **Large replies stay fast after a pause**: `tcp_slow_start_after_idle=0` was only set on the host, which containers do not inherit.
 - **All dependencies updated**: React 19, React Router 7, Vite 8, Tailwind 4 and TypeScript 7 in the web interface, and current FastAPI, Starlette, Pydantic and Uvicorn in the API. This closes the known vulnerabilities in React Router, Starlette and python-dotenv.
 - **Node.js**: The build needs Node.js 20.19 or newer. Installer and upgrade now install version 24 if the system has an older one, because Debian 12 and Ubuntu only ship older ones.
 

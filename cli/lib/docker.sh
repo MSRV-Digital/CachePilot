@@ -80,6 +80,10 @@ ${port_mappings}
     networks:
       - cachepilot-net
     mem_limit: ${docker_limit}m
+    # Containers do not inherit this from the host. Without it, a connection that
+    # paused sends large replies slowly again.
+    sysctls:
+      net.ipv4.tcp_slow_start_after_idle: 0
     healthcheck:
       test: ${healthcheck_cmd}
       interval: 10s
@@ -308,7 +312,7 @@ slowlog-max-len 128
 
 # Network Performance Optimizations
 tcp-backlog 511
-timeout 60
+timeout 3600
 tcp-keepalive 30
 
 # Client Connection Limits and Buffers
@@ -316,10 +320,6 @@ maxclients 10000
 client-output-buffer-limit normal 0 0 0
 client-output-buffer-limit replica 256mb 64mb 60
 client-output-buffer-limit pubsub 32mb 8mb 60
-
-# IO Threading for better network performance (Redis 6.0+)
-io-threads 4
-io-threads-do-reads yes
 
 # Latency Monitoring
 latency-monitor-threshold 100
@@ -362,6 +362,25 @@ snapshot_tenant() {
         warn "Could not save data of tenant: $tenant"
         return 1
     fi
+}
+
+# Like snapshot_tenant, but the tenant keeps answering: Redis sends the data from
+# a forked process, while SAVE blocks every client until the file is written.
+export_tenant() {
+    local tenant="$1"
+    local data="${TENANTS_DIR}/${tenant}/data"
+    local output
+    
+    tenant_running "$tenant" || return 0
+    
+    if ! output="$(redis_exec "$tenant" --rdb /data/export.rdb 2>&1)" || [[ ! -s "$data/export.rdb" ]]; then
+        rm -f "$data/export.rdb"
+        warn "Could not save data of tenant: $tenant"
+        return 1
+    fi
+    chown --reference="$data" "$data/export.rdb"
+    chmod 600 "$data/export.rdb"
+    mv "$data/export.rdb" "$data/dump.rdb"
 }
 
 # Memory-only tenants must not reload an old snapshot at a later restart.

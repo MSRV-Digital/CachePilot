@@ -6,6 +6,10 @@
 # RedisInsight. This rewrites docker-compose.yml and recreates only the redis
 # container. RedisInsight and nginx keep running on their current images.
 #
+# It also applies the faster network settings to redis.conf: one IO thread,
+# because several of them compete for the same cores, and a longer idle timeout,
+# so that persistent connections stay open.
+#
 # Usage: migrate-compose-v2.sh [--reissue-cert] <tenant> [tenant...]
 #   --reissue-cert  also issue a certificate that lists the internal IP
 #
@@ -31,17 +35,24 @@ fi
 
 [[ $# -ge 1 ]] || error "Usage: migrate-compose-v2.sh [--reissue-cert] <tenant> [tenant...]"
 
+update_redis_conf() {
+    sed -i -e '/^# IO Threading/d' -e '/^io-threads/d' -e 's/^timeout 60$/timeout 3600/' "$1"
+}
+
 migrate_tenant() {
     local tenant="$1"
     local tenant_dir="${TENANTS_DIR}/${tenant}"
     local compose="${tenant_dir}/docker-compose.yml"
     local saved_compose="${compose}.pre-migration"
+    local conf="${tenant_dir}/redis.conf"
+    local saved_conf="${conf}.pre-migration"
     local saved_dump="${tenant_dir}/dump.pre-migration.rdb"
     
     require_tenant "$tenant"
     
     if ! tenant_running "$tenant"; then
         write_tenant_compose "$tenant"
+        update_redis_conf "$conf"
         log "Tenant is stopped, config rewritten: $tenant"
         return 0
     fi
@@ -52,8 +63,10 @@ migrate_tenant() {
     snapshot_tenant "$tenant" || error "Could not save data, nothing was changed: $tenant"
     cp -p "${tenant_dir}/data/dump.rdb" "$saved_dump"
     cp -p "$compose" "$saved_compose"
+    cp -p "$conf" "$saved_conf"
     
     write_tenant_compose "$tenant"
+    update_redis_conf "$conf"
     if [[ "$reissue_cert" == "true" ]]; then
         generate_tenant_cert "$tenant"
     fi
@@ -61,6 +74,7 @@ migrate_tenant() {
     if ! recreate_container "$tenant" --no-deps redis; then
         warn "New container failed, restoring old config: $tenant"
         cp -p "$saved_compose" "$compose"
+        cp -p "$saved_conf" "$conf"
         (cd "$tenant_dir" && docker-compose up -d --force-recreate --no-deps redis)
         wait_healthy "$tenant" && discard_snapshot "$tenant"
         error "Migration failed: $tenant. Data copy kept at $saved_dump"
@@ -72,7 +86,7 @@ migrate_tenant() {
         error "Key count fell from $keys_before to $keys_after: $tenant. Data copy kept at $saved_dump"
     fi
     
-    rm -f "$saved_dump" "$saved_compose"
+    rm -f "$saved_dump" "$saved_compose" "$saved_conf"
     success "Migrated $tenant: $keys_before keys before, $keys_after after"
 }
 

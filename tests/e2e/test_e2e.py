@@ -236,6 +236,7 @@ def test_backup_and_restore_bring_back_every_key(tenant, mode, persistence):
     backup = latest_backup(name)
     with tarfile.open(BACKUPS / backup) as archive:
         assert "./data/dump.rdb" in archive.getnames(), "backup has no Redis data"
+    assert "cmdstat_save:" not in rcli(name, "INFO", "commandstats"), "backup blocked the tenant"
     if persistence == "memory-only":
         assert not (TENANTS / name / "data" / "dump.rdb").exists()
 
@@ -598,7 +599,7 @@ def test_ui_refuses_wrong_key_and_shows_health():
         field.press("Enter")
         field.wait_for(state="detached", timeout=8000)
         page.goto(f"{BASE}/health")
-        page.get_by_text("Running Tenants").wait_for(timeout=8000)
+        page.get_by_text("Total Memory Used").wait_for(timeout=8000)
         body = page.inner_text("body")
         assert "Total Clients" not in body and "Total Keys" not in body
         browser.close()
@@ -639,6 +640,8 @@ def test_migration_keeps_every_key_and_recreates_only_redis(tenant, mode):
     wait_healthy(name)
     cfg = config(name)
     make_legacy(name, cfg["PORT_TLS"] or cfg["PORT_PLAIN"])
+    conf = TENANTS / name / "redis.conf"
+    conf.write_text(conf.read_text().replace("timeout 3600", "timeout 60") + "io-threads 4\nio-threads-do-reads yes\n")
     time.sleep(1)
     fill(name)
     other = {c: sh("docker", "inspect", "-f", "{{.Id}}", f"{c}-{name}").stdout
@@ -649,6 +652,9 @@ def test_migration_keeps_every_key_and_recreates_only_redis(tenant, mode):
     wait_healthy(name)
     assert stored(name) == 500
     assert_ports_match_mode(name)
+    assert "io-threads" not in conf.read_text() and "\ntimeout 3600\n" in conf.read_text()
+    slow_start = sh("docker", "exec", f"redis-{name}", "cat", "/proc/sys/net/ipv4/tcp_slow_start_after_idle")
+    assert slow_start.stdout.strip() == "0"
     assert not (TENANTS / name / "data" / "dump.rdb").exists()
     for container, cid in other.items():
         assert sh("docker", "inspect", "-f", "{{.Id}}", f"{container}-{name}").stdout == cid

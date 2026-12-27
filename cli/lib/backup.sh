@@ -42,7 +42,7 @@ backup_create() {
     
     log_info "backup" "Creating backup" "$tenant" "{\"type\":\"$backup_type\",\"file\":\"$backup_file\"}"
     
-    if ! snapshot_tenant "$tenant"; then
+    if ! export_tenant "$tenant"; then
         log_error "backup" "Could not save Redis data" "$tenant"
         return 1
     fi

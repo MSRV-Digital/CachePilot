@@ -22,8 +22,8 @@ All Redis instances are automatically configured with optimized settings for net
 ```conf
 # TCP Performance
 tcp-backlog 511              # 4x connection queue (vs. 128 default)
-timeout 60                   # Fast dead connection cleanup (vs. 300s)
-tcp-keepalive 30             # Frequent keepalive probes (vs. 60s)
+timeout 3600                 # Persistent connections stay open
+tcp-keepalive 30             # Finds dead connections
 
 # Connection Management
 maxclients 10000             # Maximum concurrent connections
@@ -31,18 +31,24 @@ client-output-buffer-limit normal 0 0 0
 client-output-buffer-limit replica 256mb 64mb 60
 client-output-buffer-limit pubsub 32mb 8mb 60
 
-# Multi-Threading (Redis 6.0+)
-io-threads 4                 # 4x network throughput
-io-threads-do-reads yes
-
 # Monitoring
 latency-monitor-threshold 100   # Log operations > 100ms
 ```
 
 **Impact:**
 - 10,000 concurrent connections supported
-- 4x network I/O throughput improvement
-- Optimized timeouts for faster failure detection
+- One IO thread per tenant. Four threads were measured at less than half the
+  throughput on a 4-core server, because they compete for the same cores.
+- `tcp_slow_start_after_idle=0` is set per container in `docker-compose.yml`,
+  because containers do not inherit it from the host
+
+Existing tenants get these settings with
+`install/scripts/migrate-compose-v2.sh <tenant>`. It restarts the tenant and
+keeps its data.
+
+**On the application side:** every command costs one network round trip, about
+0.3 ms in a private network. Persistent connections and batched reads (`MGET`,
+pipelining) save more time than any server setting.
 - TCP_NODELAY enabled by default (low latency)
 
 ## Installation Configuration
@@ -175,8 +181,8 @@ sudo ufw status
 
 **Check:**
 ```bash
-# 1. Verify io-threads setting
-cat /var/cachepilot/tenants/<tenant>/redis.conf | grep io-threads
+# 1. Older tenants: this must print nothing, otherwise run migrate-compose-v2.sh
+grep io-threads /var/cachepilot/tenants/<tenant>/redis.conf
 
 # 2. Check system settings
 sysctl net.core.somaxconn
