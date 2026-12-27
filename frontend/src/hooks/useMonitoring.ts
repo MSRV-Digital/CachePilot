@@ -24,14 +24,7 @@ export const useMonitoring = () => {
     refetch: refetchHealth,
   } = useQuery<HealthStatus, Error>({
     queryKey: ['health'],
-    queryFn: async () => {
-      try {
-        return await getApiClient().fetchHealth();
-      } catch (error) {
-        console.error('Failed to fetch health:', error);
-        throw error;
-      }
-    },
+    queryFn: () => getApiClient().fetchHealth(),
     staleTime: 2 * 60 * 1000, // 2 minutes
     refetchInterval: 15 * 1000, // Refresh every 15 seconds
     retry: (failureCount, error) => {
@@ -53,14 +46,7 @@ export const useMonitoring = () => {
     refetch: refetchStats,
   } = useQuery<Stats, Error>({
     queryKey: ['stats'],
-    queryFn: async () => {
-      try {
-        return await getApiClient().fetchStats();
-      } catch (error) {
-        console.error('Failed to fetch stats:', error);
-        throw error;
-      }
-    },
+    queryFn: () => getApiClient().fetchStats(),
     staleTime: 2 * 60 * 1000, // 2 minutes
     refetchInterval: 15 * 1000, // Refresh every 15 seconds
     retry: (failureCount, error) => {
