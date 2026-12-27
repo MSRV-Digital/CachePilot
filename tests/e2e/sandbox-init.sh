@@ -3,6 +3,8 @@
 set -euo pipefail
 
 SRC=/opt/cachepilot
+# Left over when a kept sandbox starts again
+rm -f /srv/ready /var/run/docker.pid /var/run/docker/containerd/containerd.pid
 ip addr add 10.99.0.1/32 dev lo
 ip addr add 10.99.0.2/32 dev lo
 
@@ -17,7 +19,7 @@ fi
 dockerd --storage-driver=vfs >/var/log/dockerd.log 2>&1 &
 for _ in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 1; done
 docker load -q -i /srv/images.tar >/dev/null
-docker network create cachepilot-net >/dev/null
+docker network inspect cachepilot-net >/dev/null 2>&1 || docker network create cachepilot-net >/dev/null
 
 mkdir -p /etc/cachepilot /var/cachepilot/tenants /var/cachepilot/ca \
          /var/cachepilot/backups /var/log/cachepilot
