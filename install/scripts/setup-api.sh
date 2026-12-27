@@ -149,7 +149,7 @@ if [ -f "$SYSTEMD_SERVICE" ]; then
     
     read -p "Start service now? (Y/n): " REPLY
     if [[ ! $REPLY =~ ^[Nn]$ ]]; then
-        systemctl start cachepilot-api.service
+        systemctl restart cachepilot-api.service
         sleep 2
         if systemctl is-active --quiet cachepilot-api.service; then
             echo -e "${GREEN}✓${NC} Service running"

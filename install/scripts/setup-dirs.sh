@@ -14,20 +14,12 @@ echo "Setting up directory structure..."
 # Base directory
 BASE_DIR="/opt/cachepilot"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-CONFIG_FILE="$SCRIPT_DIR/config/system.yaml"
+CONFIG_FILE="/etc/cachepilot/system.yaml"
+[ -f "$CONFIG_FILE" ] || CONFIG_FILE="$SCRIPT_DIR/config/system.yaml"
 
-# Function to parse YAML and get value
-get_yaml_value() {
-    local key=$1
-    local file=$2
-    
-    # Try using yq if available
-    if command -v yq &> /dev/null; then
-        yq eval ".${key}" "$file" 2>/dev/null || echo ""
-    else
-        # Fallback to grep/sed
-        grep "^  ${key}:" "$file" | sed 's/.*: *//;s/"//g;s/'"'"'//g' | head -1
-    fi
+# Prints one value of the "paths:" section
+get_path() {
+    awk -v key="$1:" '/^[a-z]/ {section = $1} section == "paths:" && $1 == key {gsub(/["\047]/, "", $2); print $2}' "$CONFIG_FILE"
 }
 
 # Load paths from configuration
@@ -41,10 +33,10 @@ load_paths_from_config() {
     echo "Loading paths from configuration..."
     
     # Load paths from system.yaml (under paths: section)
-    TENANTS_DIR=$(get_yaml_value "paths.tenants_dir" "$CONFIG_FILE")
-    CA_DIR=$(get_yaml_value "paths.ca_dir" "$CONFIG_FILE")
-    BACKUPS_DIR=$(get_yaml_value "paths.backups_dir" "$CONFIG_FILE")
-    LOGS_DIR=$(get_yaml_value "paths.logs_dir" "$CONFIG_FILE")
+    TENANTS_DIR=$(get_path tenants_dir)
+    CA_DIR=$(get_path ca_dir)
+    BACKUPS_DIR=$(get_path backups_dir)
+    LOGS_DIR=$(get_path logs_dir)
     
     # Use defaults if not found in config
     TENANTS_DIR=${TENANTS_DIR:-/var/cachepilot/tenants}

@@ -207,10 +207,10 @@ Examples:
   %(prog)s test-tenant
   
   # Test with custom connection
-  %(prog)s --host 10.0.0.27 --port 7600 --password <pass>
+  %(prog)s --host 10.0.0.5 --port 7600 --password <pass>
   
   # Test with TLS
-  %(prog)s --host 10.0.0.27 --port 7300 --password <pass> --tls
+  %(prog)s --host 10.0.0.5 --port 7300 --password <pass> --tls
   
   # More iterations for accurate results
   %(prog)s test-tenant --iterations 1000

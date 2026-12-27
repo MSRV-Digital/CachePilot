@@ -104,36 +104,25 @@ echo -e "${BLUE}[2/11]${NC} Stopping services..."
 
 API_WAS_RUNNING=false
 if systemctl is-active --quiet cachepilot-api.service 2>/dev/null; then
+    # A failure in any later step must not leave the API stopped
+    trap 'systemctl start cachepilot-api.service || true' EXIT
     systemctl stop cachepilot-api.service
     API_WAS_RUNNING=true
 fi
 echo -e "${GREEN}✓${NC} Services stopped"
 echo ""
 
-echo -e "${BLUE}[3/11]${NC} Checking dependencies..."
-[ -x "$INSTALL_DIR/install/scripts/install-deps.sh" ] && bash "$INSTALL_DIR/install/scripts/install-deps.sh"
-[ -x "$INSTALL_DIR/install/scripts/check-deps.sh" ] && bash "$INSTALL_DIR/install/scripts/check-deps.sh"
-echo ""
-
-echo -e "${BLUE}[4/11]${NC} Checking configuration..."
+echo -e "${BLUE}[3/11]${NC} Checking configuration..."
 [ ! -d "/etc/cachepilot" ] && echo "Will create /etc/cachepilot during update"
 echo ""
 
-echo -e "${BLUE}[4.5/11]${NC} Migrating configuration..."
+echo -e "${BLUE}[4/11]${NC} Migrating configuration..."
 
 # Check if new port range fields exist in system.yaml
 NEEDS_PORT_MIGRATION=false
 if [ -f "/etc/cachepilot/system.yaml" ]; then
     if ! grep -q "redis_tls_port_end:" /etc/cachepilot/system.yaml 2>/dev/null; then
         NEEDS_PORT_MIGRATION=true
-    fi
-fi
-
-# Check if persistence_mode exists in system.yaml
-NEEDS_PERSISTENCE_CONFIG=false
-if [ -f "/etc/cachepilot/system.yaml" ]; then
-    if ! grep -q "persistence_mode:" /etc/cachepilot/system.yaml 2>/dev/null; then
-        NEEDS_PERSISTENCE_CONFIG=true
     fi
 fi
 
@@ -207,10 +196,10 @@ if [ "$NEEDS_PORT_MIGRATION" = true ]; then
     echo "    Total capacity:   300 dual-mode tenants"
     
     echo ""
-    echo -e "${YELLOW}⚠️  WICHTIG:${NC} Port-Range wurde erweitert ($CURRENT_START-$NEW_END)"
-    echo "Falls Firewall aktiv, Regeln prüfen:"
+    echo -e "${YELLOW}⚠️  IMPORTANT:${NC} The port range was extended ($CURRENT_START-$NEW_END)"
+    echo "If a firewall is active, check its rules:"
     echo "  sudo ufw allow $CURRENT_START:$NEW_END/tcp"
-    echo "  # oder für specific network:"
+    echo "  # or for one network:"
     echo "  sudo iptables -A INPUT -p tcp --dport $CURRENT_START:$NEW_END -s <trusted-network> -j ACCEPT"
     echo ""
 else
@@ -244,12 +233,6 @@ if [ "$IS_GIT_BASED" = true ]; then
         echo "You may have local changes. Run: git status"
         exit 1
     fi
-    
-    # Update configuration files if they don't exist
-    mkdir -p /etc/cachepilot
-    [ ! -f "/etc/cachepilot/system.yaml" ] && [ -f "$INSTALL_DIR/config/system.yaml" ] && cp "$INSTALL_DIR/config/system.yaml" /etc/cachepilot/
-    [ ! -f "/etc/cachepilot/api.yaml" ] && [ -f "$INSTALL_DIR/config/api.yaml" ] && cp "$INSTALL_DIR/config/api.yaml" /etc/cachepilot/
-    [ ! -f "/etc/cachepilot/frontend.yaml" ] && [ -f "$INSTALL_DIR/config/frontend.yaml" ] && cp "$INSTALL_DIR/config/frontend.yaml" /etc/cachepilot/
 else
     # Legacy file copy method
     echo -e "${YELLOW}⚠${NC} Using legacy update method (copying files)"
@@ -262,25 +245,36 @@ else
     
     cp "$SCRIPT_DIR/README.md" "$INSTALL_DIR/" 2>/dev/null || true
     cp "$SCRIPT_DIR/CHANGELOG.md" "$INSTALL_DIR/" 2>/dev/null || true
-    
-    mkdir -p /etc/cachepilot
-    [ ! -f "/etc/cachepilot/system.yaml" ] && [ -f "$SCRIPT_DIR/config/system.yaml" ] && cp "$SCRIPT_DIR/config/system.yaml" /etc/cachepilot/
-    [ ! -f "/etc/cachepilot/api.yaml" ] && [ -f "$SCRIPT_DIR/config/api.yaml" ] && cp "$SCRIPT_DIR/config/api.yaml" /etc/cachepilot/
-    [ ! -f "/etc/cachepilot/frontend.yaml" ] && [ -f "$SCRIPT_DIR/config/frontend.yaml" ] && cp "$SCRIPT_DIR/config/frontend.yaml" /etc/cachepilot/
+    [ -d "$SCRIPT_DIR/config" ] && cp "$SCRIPT_DIR/config"/*.yaml "$INSTALL_DIR/config/" 2>/dev/null || true
     
     echo -e "${GREEN}✓${NC} Files copied"
 fi
 
+# Add configuration files that are missing, never replace existing ones
+mkdir -p /etc/cachepilot
+for config in "$INSTALL_DIR"/config/*.yaml; do
+    target="/etc/cachepilot/$(basename "$config")"
+    [ -e "$target" ] || install -m 640 "$config" "$target"
+done
+
 # Ensure permissions are correct
 chmod +x "$INSTALL_DIR/cli/cachepilot" "$INSTALL_DIR"/cli/lib/*.sh "$INSTALL_DIR"/scripts/*.sh "$INSTALL_DIR"/install/scripts/*.sh 2>/dev/null || true
 echo -e "${GREEN}✓${NC} Permissions updated"
+[ "$IS_GIT_BASED" = true ] && bash "$INSTALL_DIR/install/scripts/git-setup.sh" setup-hooks
+echo ""
+
+echo -e "${BLUE}[5.5/11]${NC} Checking dependencies..."
+[ -x "$INSTALL_DIR/install/scripts/install-deps.sh" ] && bash "$INSTALL_DIR/install/scripts/install-deps.sh"
+[ -x "$INSTALL_DIR/install/scripts/check-deps.sh" ] && bash "$INSTALL_DIR/install/scripts/check-deps.sh"
 echo ""
 
 echo -e "${BLUE}[6/11]${NC} Updating Python dependencies..."
 
 VENV_PATH=""
-[ -d "$INSTALL_DIR/venv" ] && VENV_PATH="$INSTALL_DIR/venv"
-[ -d "$INSTALL_DIR/api/venv" ] && VENV_PATH="$INSTALL_DIR/api/venv"
+# The service always runs from venv, api/venv is from old installations
+if [ -d "$INSTALL_DIR/venv" ] || [ -d "$INSTALL_DIR/api/venv" ]; then
+    VENV_PATH="$INSTALL_DIR/venv"
+fi
 
 if [ -n "$VENV_PATH" ]; then
     if [ ! -f "$VENV_PATH/bin/pip" ]; then
@@ -317,54 +311,32 @@ fi
 
 if [ "$NEEDS_NETWORK_CONFIG" = true ]; then
     echo ""
-    echo -e "${YELLOW}⚠️  Netzwerk-Konfiguration prüfen${NC}"
-    echo "Aktuelle Internal IP: $CURRENT_INTERNAL_IP"
+    echo -e "${YELLOW}⚠️  Check the network configuration${NC}"
+    echo "Current internal IP: $CURRENT_INTERNAL_IP"
     echo ""
-    echo "WICHTIG: Für Netzwerk-Zugriff sollte die interne Server-IP konfiguriert sein."
-    echo "  • Beispiele: 10.0.0.5, 192.168.1.100, 172.16.0.10"
-    echo "  • Für alle Interfaces: 0.0.0.0"
+    echo "IMPORTANT: Network access needs the internal IP of this server."
+    echo "  • Examples: 10.0.0.5, 192.168.1.100, 172.16.0.10"
+    echo "  • For all interfaces: 0.0.0.0"
     echo ""
-    read -p "Internal IP aktualisieren? (y/N): " UPDATE_INTERNAL_IP
+    read -p "Update the internal IP? (y/N): " UPDATE_INTERNAL_IP
     if [[ "$UPDATE_INTERNAL_IP" =~ ^[Yy]$ ]]; then
-        read -p "Neue Internal IP: " NEW_INTERNAL_IP
+        read -p "New internal IP: " NEW_INTERNAL_IP
         if [[ -n "$NEW_INTERNAL_IP" ]] && [[ "$NEW_INTERNAL_IP" != "$CURRENT_INTERNAL_IP" ]]; then
             sed -i "s/internal_ip: .*/internal_ip: $NEW_INTERNAL_IP/g" /etc/cachepilot/system.yaml
-            echo -e "${GREEN}✓${NC} Internal IP aktualisiert: $NEW_INTERNAL_IP"
-            echo -e "${YELLOW}Hinweis: Bestehende Tenants müssen neu gestartet werden${NC}"
+            echo -e "${GREEN}✓${NC} Internal IP updated: $NEW_INTERNAL_IP"
+            echo -e "${YELLOW}Note: Existing tenants keep the old address until their config is rewritten${NC}"
         fi
     fi
 fi
 
-NEEDS_SERVER_CONFIG=false
-[ -f "/etc/cachepilot/frontend.yaml" ] && grep -q "url: http://localhost" "/etc/cachepilot/frontend.yaml" && NEEDS_SERVER_CONFIG=true
-
-if [ "$NEEDS_SERVER_CONFIG" = true ]; then
-    read -p "Update server URL? (y/N): " UPDATE_SERVER_URL
-    if [[ "$UPDATE_SERVER_URL" =~ ^[Yy]$ ]]; then
-        read -p "Server domain/IP (default: localhost): " SERVER_DOMAIN
-        SERVER_DOMAIN=${SERVER_DOMAIN:-localhost}
-        read -p "Use SSL/HTTPS? (y/N): " USE_SSL
-        USE_SSL=${USE_SSL:-N}
-        
-        [[ "$USE_SSL" =~ ^[Yy]$ ]] && SERVER_URL="https://$SERVER_DOMAIN" || SERVER_URL="http://$SERVER_DOMAIN"
-        
-        sed -i "s|url: .*|url: $SERVER_URL|g" /etc/cachepilot/frontend.yaml 2>/dev/null || true
-        sed -i "s|http://.*|$SERVER_URL|g" /etc/cachepilot/api.yaml 2>/dev/null || true
-        sed -i "s|http://localhost:3000|$SERVER_URL|g" /etc/cachepilot/api.yaml 2>/dev/null || true
-        
-        export SERVER_DOMAIN SERVER_URL USE_SSL
-    fi
-fi
 echo ""
 
 echo -e "${BLUE}[9/11]${NC} Updating frontend..."
 
 FRONTEND_UPDATED=false
 if [ -d "$INSTALL_DIR/frontend" ]; then
-    if command -v node &> /dev/null && command -v npm &> /dev/null; then
-        if [ -d "$INSTALL_DIR/frontend/node_modules" ] || [ -d "$INSTALL_DIR/frontend/dist" ]; then
-            [ -x "$INSTALL_DIR/install/scripts/setup-frontend.sh" ] && bash "$INSTALL_DIR/install/scripts/setup-frontend.sh" && FRONTEND_UPDATED=true
-        fi
+    if [ -d "$INSTALL_DIR/frontend/node_modules" ] || [ -d "$INSTALL_DIR/frontend/dist" ]; then
+        [ -x "$INSTALL_DIR/install/scripts/setup-frontend.sh" ] && bash "$INSTALL_DIR/install/scripts/setup-frontend.sh" && FRONTEND_UPDATED=true
     fi
 fi
 echo ""
@@ -379,7 +351,7 @@ if [ -d "/etc/letsencrypt/renewal" ]; then
             # Add post_hook under [renewalparams] section
             if grep -q "\[renewalparams\]" "$renewal_conf"; then
                 sed -i '/\[renewalparams\]/a post_hook = systemctl reload nginx' "$renewal_conf"
-                ((HOOK_FIXED++))
+                HOOK_FIXED=$((HOOK_FIXED + 1))
             fi
         fi
     done
@@ -395,9 +367,9 @@ echo ""
 
 echo -e "${BLUE}[10/11]${NC} Updating nginx..."
 if [ "$FRONTEND_UPDATED" = true ] && [ -x "$INSTALL_DIR/install/scripts/setup-nginx.sh" ] && command -v nginx &> /dev/null && [ -f "/etc/nginx/sites-available/redis-manager" ]; then
-    read -p "Update nginx? (Y/n): " UPDATE_NGINX
-    if [[ "${UPDATE_NGINX:-Y}" =~ ^[Yy]$ ]]; then
-        [ -n "${SERVER_DOMAIN:-}" ] && bash "$INSTALL_DIR/install/scripts/setup-nginx.sh" "$SERVER_DOMAIN" "${USE_SSL:-N}" || bash "$INSTALL_DIR/install/scripts/setup-nginx.sh"
+    read -p "Rewrite the nginx site? Your own changes to it are lost. (y/N): " UPDATE_NGINX
+    if [[ "$UPDATE_NGINX" =~ ^[Yy]$ ]]; then
+        bash "$INSTALL_DIR/install/scripts/setup-nginx.sh"
     fi
 fi
 echo ""
@@ -414,7 +386,7 @@ if [ -d "/var/cachepilot/tenants" ]; then
             if [ -f "/var/cachepilot/ca/ca.crt" ] && [ -d "$tenant_dir/certs" ]; then
                 cp /var/cachepilot/ca/ca.crt "$tenant_dir/certs/ca.crt" 2>/dev/null
                 chmod 644 "$tenant_dir/certs/ca.crt" 2>/dev/null
-                ((FIXED_COUNT++))
+                FIXED_COUNT=$((FIXED_COUNT + 1))
             fi
         fi
     done
@@ -432,7 +404,7 @@ elif [ -d "$INSTALL_DIR/data/tenants" ]; then
             if [ -f "$INSTALL_DIR/data/ca/ca.crt" ] && [ -d "$tenant_dir/certs" ]; then
                 cp "$INSTALL_DIR/data/ca/ca.crt" "$tenant_dir/certs/ca.crt" 2>/dev/null
                 chmod 644 "$tenant_dir/certs/ca.crt" 2>/dev/null
-                ((FIXED_COUNT++))
+                FIXED_COUNT=$((FIXED_COUNT + 1))
             fi
         fi
     done
@@ -465,7 +437,7 @@ if [ -d "$TENANTS_DIR" ]; then
             if ! grep -q "^PERSISTENCE_MODE=" "$tenant_dir/config.env" 2>/dev/null; then
                 # Add PERSISTENCE_MODE=persistent to maintain current behavior
                 sed -i '/^SECURITY_MODE=/a PERSISTENCE_MODE=persistent' "$tenant_dir/config.env"
-                ((MIGRATED_COUNT++))
+                MIGRATED_COUNT=$((MIGRATED_COUNT + 1))
             fi
         fi
     done
@@ -479,7 +451,8 @@ if [ -d "$TENANTS_DIR" ]; then
 fi
 
 if [ -x "$INSTALL_DIR/install/scripts/migrate-tenants-dual-mode.sh" ]; then
-    bash "$INSTALL_DIR/install/scripts/migrate-tenants-dual-mode.sh"
+    bash "$INSTALL_DIR/install/scripts/migrate-tenants-dual-mode.sh" ||
+        echo -e "${YELLOW}⚠${NC} Some tenants need a manual check, see above"
 else
     echo "Dual-mode migration script not found, skipping"
 fi
@@ -489,7 +462,7 @@ echo ""
 if [ -n "$VENV_PATH" ]; then
     echo "Restarting API service..."
     
-    systemctl start cachepilot-api.service
+    systemctl start cachepilot-api.service || true
     sleep 2
     
     if systemctl is-active --quiet cachepilot-api.service; then

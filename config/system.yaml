@@ -57,8 +57,8 @@ paths:
 #   - dual-mode:   Both TLS and Plain-Text active (flexibility)
 #   - plain-only:  Plain-Text with password only (simpler, less secure)
 network:
-  internal_ip: 10.0.0.27       # Internal server IP address
-  public_ip: 159.69.9.24       # Public-facing IP address or domain
+  internal_ip: localhost       # Internal server IP address
+  public_ip: localhost         # Public-facing IP address or domain
   server_url: ""               # Server domain for public URLs (empty = fallback to public_ip)
   
   # Redis Port Ranges (v2.2+: Expanded for 300 dual-mode tenants)
@@ -106,39 +106,12 @@ certificates:
 
 # Monitoring and health check settings
 monitoring:
-  health_check_interval: 300
   alert_retention_days: 30
   metrics_retention_days: 90
 
 # Backup settings
 backup:
+  # Backups run every 6 hours. All of them are kept for 7 days, after that the
+  # newest of each day until this age.
   retention_days: 30
-  compression: true
   verify_after_backup: true
-
-# Security settings
-security:
-  # File permissions for sensitive files (certificates, keys, configs)
-  sensitive_file_permissions: "600"  # Owner read/write only
-  sensitive_dir_permissions: "700"   # Owner full access only
-  
-  # Audit logging
-  audit_log_enabled: true
-  audit_log_file: /var/log/cachepilot/security.log  # Updated to FHS-compliant path
-  audit_log_retention_days: 90
-  
-  # Password generation
-  password_min_length: 32
-  password_complexity: true  # Requires uppercase, lowercase, numbers, special chars
-  
-  # Command execution
-  command_timeout_seconds: 30
-  command_whitelist_enabled: true
-  
-  # File path validation
-  path_traversal_protection: true
-  allowed_base_directories:
-    - /opt/cachepilot
-    - /etc/cachepilot
-    - /var/cachepilot
-    - /var/log/cachepilot

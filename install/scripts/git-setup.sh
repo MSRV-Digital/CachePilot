@@ -94,14 +94,17 @@ setup_git_hooks() {
 # Post-merge hook - Auto-update after git pull
 #
 
+# Other worktrees share this hook, but only this folder is in use
+[ "$(git rev-parse --show-toplevel)" = "/opt/cachepilot" ] || exit 0
+
 echo "Git merge detected, updating dependencies..."
 
-# Update Python dependencies if requirements changed
-if [ -f "api/requirements.txt" ]; then
-    if [ -d "api/venv" ]; then
-        source api/venv/bin/activate
-        pip install -r api/requirements.txt --quiet 2>/dev/null || true
-        deactivate
+changed() { git diff --name-only ORIG_HEAD HEAD | grep -qx "$1"; }
+
+if changed api/requirements.txt && [ -x venv/bin/pip ]; then
+    if ! venv/bin/pip install -r api/requirements.txt --quiet; then
+        echo "Python packages were not updated, the API keeps running with the old version"
+        exit 1
     fi
 fi
 
@@ -111,11 +114,8 @@ if systemctl is-active --quiet cachepilot-api.service 2>/dev/null; then
     systemctl restart cachepilot-api.service 2>/dev/null || true
 fi
 
-# Rebuild frontend if package.json changed
-if [ -f "frontend/package.json" ] && [ -d "frontend/node_modules" ]; then
-    if git diff-tree -r --name-only --no-commit-id ORIG_HEAD HEAD | grep -q "frontend/package.json"; then
-        echo "Frontend dependencies changed, consider rebuilding..."
-    fi
+if git diff --name-only ORIG_HEAD HEAD | grep -q "^frontend/"; then
+    echo "The web interface changed. Build it with: sudo bash install/scripts/setup-frontend.sh"
 fi
 
 echo "Post-merge tasks completed"

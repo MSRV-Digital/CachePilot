@@ -61,10 +61,10 @@ echo "  • Application files ($INSTALL_DIR)"
 if [ "$IS_GIT_REPO" = true ]; then
     echo "  • Git repository (branch: $GIT_BRANCH)"
     if [ "$GIT_HAS_CHANGES" = true ]; then
-        echo "    ${YELLOW}⚠ Contains uncommitted changes${NC}"
+        echo -e "    ${YELLOW}⚠ Contains uncommitted changes, only the backup archive keeps them${NC}"
     fi
     if [ "$GIT_UNPUSHED" -gt 0 ]; then
-        echo "    ${YELLOW}⚠ Contains $GIT_UNPUSHED unpushed commit(s)${NC}"
+        echo -e "    ${YELLOW}⚠ Contains $GIT_UNPUSHED unpushed commit(s), only the backup archive keeps them${NC}"
     fi
 fi
 echo "  • System symlinks, cron jobs, services"
@@ -84,34 +84,6 @@ if [ -d "/var/cachepilot" ] && [ "$(ls -A /var/cachepilot 2>/dev/null)" ]; then
     echo "Data found: /var/cachepilot/, /var/log/cachepilot/"
 fi
 
-# Git Repository Safety
-CREATE_STASH="N"
-if [ "$IS_GIT_REPO" = true ]; then
-    echo ""
-    echo -e "${RED}⚠️  GIT REPOSITORY DETECTED${NC}"
-    echo "========================================"
-    cd "$INSTALL_DIR"
-    
-    echo "Branch:         $GIT_BRANCH"
-    echo "Last Commit:    $(git log -1 --format='%h - %s' --date=short 2>/dev/null || echo 'unknown')"
-    
-    if [ "$GIT_HAS_CHANGES" = true ]; then
-        echo -e "${YELLOW}⚠ Uncommitted changes:${NC}"
-        git status --short 2>/dev/null | head -10 || true
-    fi
-    
-    if [ "$GIT_UNPUSHED" -gt 0 ]; then
-        echo -e "${YELLOW}⚠ Unpushed commits: $GIT_UNPUSHED${NC}"
-        git log "origin/$GIT_BRANCH..HEAD" --oneline 2>/dev/null | head -5 || true
-    fi
-    
-    echo ""
-    if [ "$GIT_HAS_CHANGES" = true ] || [ "$GIT_UNPUSHED" -gt 0 ]; then
-        read -p "Create Git stash before uninstalling? (Y/n): " CREATE_STASH
-        CREATE_STASH=${CREATE_STASH:-Y}
-    fi
-fi
-
 # Backup Option
 echo ""
 read -p "Create backup archive before uninstalling? (Y/n): " CREATE_BACKUP
@@ -119,7 +91,7 @@ CREATE_BACKUP=${CREATE_BACKUP:-Y}
 
 BACKUP_FILE=""
 if [[ "$CREATE_BACKUP" =~ ^[Yy]$ ]]; then
-    BACKUP_FILE="/tmp/cachepilot-backup-$(date +%Y%m%d_%H%M%S).tar.gz"
+    BACKUP_FILE="/root/cachepilot-backup-$(date +%Y%m%d_%H%M%S).tar.gz"
 fi
 
 # Data Removal Option
@@ -146,9 +118,6 @@ echo -e "${YELLOW}Summary:${NC}"
 echo "  • Remove application: Yes"
 if [ "$IS_GIT_REPO" = true ]; then
     echo "  • Remove Git repository: Yes"
-    if [[ "$CREATE_STASH" =~ ^[Yy]$ ]]; then
-        echo "  • Create Git stash: Yes"
-    fi
 fi
 if [[ "$CREATE_BACKUP" =~ ^[Yy]$ ]]; then
     echo "  • Create backup: Yes ($BACKUP_FILE)"
@@ -167,38 +136,33 @@ fi
 
 echo ""
 
-# Create Git Stash
-if [ "$IS_GIT_REPO" = true ] && [[ "$CREATE_STASH" =~ ^[Yy]$ ]]; then
-    echo -e "${BLUE}[0/8]${NC} Creating Git stash..."
-    cd "$INSTALL_DIR"
-    if git stash push -u -m "Pre-uninstall backup $(date +%Y%m%d_%H%M%S)" >/dev/null 2>&1; then
-        echo -e "${GREEN}✓${NC} Git stash created"
-        echo "    To restore later: cd /opt/cachepilot && git stash pop"
-    else
-        echo -e "${YELLOW}⚠${NC} No changes to stash"
-    fi
-    echo ""
-fi
-
-# Create Backup
 if [[ "$CREATE_BACKUP" =~ ^[Yy]$ ]]; then
     echo -e "${BLUE}[1/8]${NC} Creating backup archive..."
     
-    BACKUP_ITEMS=""
-    [ -d "/opt/cachepilot" ] && BACKUP_ITEMS="$BACKUP_ITEMS -C /opt cachepilot"
-    [ -d "/etc/cachepilot" ] && BACKUP_ITEMS="$BACKUP_ITEMS -C /etc cachepilot"
-    [ -d "/var/cachepilot" ] && BACKUP_ITEMS="$BACKUP_ITEMS -C /var cachepilot"
-    [ -d "/var/log/cachepilot" ] && BACKUP_ITEMS="$BACKUP_ITEMS -C /var/log cachepilot"
-    
-    if [ -n "$BACKUP_ITEMS" ]; then
-        if tar -czf "$BACKUP_FILE" $BACKUP_ITEMS 2>/dev/null; then
-            BACKUP_SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
-            echo -e "${GREEN}✓${NC} Backup created: $BACKUP_FILE ($BACKUP_SIZE)"
-        else
-            echo -e "${YELLOW}⚠${NC} Backup creation failed (continuing anyway)"
-            BACKUP_FILE=""
+    # Memory-only tenants have no data on disk until a backup writes it
+    for dir in /var/cachepilot/tenants/*/; do
+        tenant=$(basename "$dir")
+        [ "$(docker inspect -f '{{.State.Running}}' "redis-$tenant" 2>/dev/null)" = "true" ] || continue
+        if ! "$INSTALL_DIR/cli/cachepilot" backup "$tenant" > /dev/null; then
+            echo -e "${RED}✗${NC} Backup of tenant $tenant failed. Nothing was removed."
+            exit 1
         fi
+    done
+    
+    BACKUP_ITEMS=()
+    for item in opt/cachepilot etc/cachepilot var/cachepilot var/log/cachepilot; do
+        [ -d "/$item" ] && BACKUP_ITEMS+=("$item")
+    done
+    
+    # Exit code 1 only means that a file changed while it was read
+    status=0
+    (umask 077; tar -czf "$BACKUP_FILE" --exclude=opt/cachepilot/frontend/node_modules -C / "${BACKUP_ITEMS[@]}") || status=$?
+    if [ "$status" -gt 1 ] || ! gzip -t "$BACKUP_FILE"; then
+        rm -f "$BACKUP_FILE"
+        echo -e "${RED}✗${NC} Backup failed. Nothing was removed."
+        exit 1
     fi
+    echo -e "${GREEN}✓${NC} Backup created: $BACKUP_FILE ($(du -h "$BACKUP_FILE" | cut -f1))"
     echo ""
 fi
 
@@ -211,9 +175,9 @@ echo -e "${GREEN}✓${NC} Services stopped"
 echo -e "${BLUE}[3/8]${NC} Stopping tenants..."
 
 if [ -x "$INSTALL_DIR/cli/cachepilot" ]; then
-    TENANTS=$("$INSTALL_DIR/cli/cachepilot" list --quiet 2>/dev/null | awk '{print $1}' || true)
-    [ -n "$TENANTS" ] && for tenant in $TENANTS; do
-        "$INSTALL_DIR/cli/cachepilot" stop "$tenant" 2>/dev/null || true
+    for dir in /var/cachepilot/tenants/*/; do
+        [ -d "$dir" ] || continue
+        "$INSTALL_DIR/cli/cachepilot" stop "$(basename "$dir")" 2>/dev/null || true
     done
 fi
 echo -e "${GREEN}✓${NC} Tenants stopped"
@@ -226,14 +190,12 @@ echo -e "${BLUE}[4/8]${NC} Removing system files..."
 echo -e "${GREEN}✓${NC} System files removed"
 
 echo -e "${BLUE}[5/8]${NC} Removing nginx configuration..."
-if [ -f "/etc/nginx/sites-enabled/redis-manager" ]; then
-    rm /etc/nginx/sites-enabled/redis-manager
-    rm /etc/nginx/sites-available/redis-manager 2>/dev/null || true
-    nginx -t && systemctl reload nginx 2>/dev/null || true
-    echo -e "${GREEN}✓${NC} nginx configuration removed"
-else
-    echo -e "${BLUE}→${NC} No nginx configuration found"
+rm -f /etc/nginx/sites-{enabled,available}/{redis-manager,cachepilot-internal} \
+    /etc/nginx/sites-available/redis-manager.before-cachepilot-setup /etc/nginx/snippets/cachepilot-headers.conf
+if command -v nginx > /dev/null && nginx -t 2>/dev/null; then
+    systemctl reload nginx 2>/dev/null || true
 fi
+echo -e "${GREEN}✓${NC} nginx configuration removed"
 
 echo -e "${BLUE}[6/8]${NC} Removing application..."
 
@@ -246,7 +208,7 @@ if [[ "$REMOVE_DATA" =~ ^[Yy]$ ]]; then
     echo -e "${GREEN}✓${NC} All files and data removed"
 else
     # Remove only application files, preserve data
-    rm -rf "$INSTALL_DIR"/{cli,api,frontend,install,scripts,docs,config} 2>/dev/null || true
+    rm -rf "$INSTALL_DIR"/{cli,api,frontend,install,scripts,docs,config,tests,venv,.github} 2>/dev/null || true
     rm -f "$INSTALL_DIR"/{README.md,LICENSE,CHANGELOG.md,CONTRIBUTING.md} 2>/dev/null || true
     rm -f "$INSTALL_DIR"/.cachepilot-branch 2>/dev/null || true
     rm -rf "$INSTALL_DIR/.git" 2>/dev/null || true
@@ -286,14 +248,6 @@ if [ -n "$BACKUP_FILE" ] && [ -f "$BACKUP_FILE" ]; then
     echo -e "${BLUE}Backup:${NC}"
     echo "  Location: $BACKUP_FILE"
     echo "  To restore: tar -xzf $BACKUP_FILE -C /"
-    echo ""
-fi
-
-# Show Git stash info
-if [ "$IS_GIT_REPO" = true ] && [[ "$CREATE_STASH" =~ ^[Yy]$ ]]; then
-    echo -e "${BLUE}Git Stash:${NC}"
-    echo "  To restore changes: cd /opt/cachepilot && git stash pop"
-    echo "  (Only works if you reinstall CachePilot in the same location)"
     echo ""
 fi
 

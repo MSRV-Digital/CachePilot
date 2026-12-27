@@ -33,10 +33,8 @@ During installation, files from this directory are:
 |------|---------|
 | `system.yaml` | System-wide configuration template |
 | `api.yaml` | REST API configuration template |
-| `frontend.yaml` | Frontend configuration template |
 | `logging-config.yaml` | Logging configuration template |
 | `monitoring-config.yaml` | Monitoring configuration template |
-| `.env.example` | Environment variables example |
 
 ### Making Configuration Changes
 

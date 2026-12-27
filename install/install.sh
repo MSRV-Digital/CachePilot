@@ -95,13 +95,12 @@ echo -e "${BLUE}[0.5/10]${NC} Setting up configuration..."
 
 mkdir -p "/etc/cachepilot"
 
-if [ -d "$INSTALL_DIR/config" ]; then
-    cp -r "$INSTALL_DIR/config"/* "/etc/cachepilot/" 2>/dev/null || true
-    echo -e "${GREEN}✓${NC} Configuration files copied"
-else
-    echo -e "${RED}✗${NC} Configuration source not found"
-    exit 1
-fi
+# Running the installer again must not replace settings that are in use
+for config in "$INSTALL_DIR"/config/*.yaml; do
+    target="/etc/cachepilot/$(basename "$config")"
+    [ -e "$target" ] || cp "$config" "$target"
+done
+echo -e "${GREEN}✓${NC} Configuration files ready"
 
 chmod 755 "/etc/cachepilot"
 chmod 640 "/etc/cachepilot"/*.yaml 2>/dev/null || true
@@ -164,45 +163,46 @@ if [ ! -f "/etc/cachepilot/system.yaml" ]; then
     exit 1
 fi
 
-echo ""
-echo "=========================================="
-echo "NETZWERK KONFIGURATION"
-echo "=========================================="
-echo ""
-echo -e "${YELLOW}WICHTIG: Redis wird über das interne Netzwerk genutzt!${NC}"
-echo ""
-echo "Internal IP (Redis Binding):"
-echo "  • Für Netzwerk-Zugriff: Geben Sie die interne Server-IP ein"
-echo "    Beispiele: 10.0.0.5, 192.168.1.100, 172.16.0.10"
-echo "  • Für alle Interfaces: 0.0.0.0"
-echo "  • NUR für lokale Tests: 127.0.0.1"
-echo ""
-read -p "Internal IP (Netzwerk-Zugriff empfohlen): " INTERNAL_IP
+SYSTEM_YAML="/etc/cachepilot/system.yaml"
 
-# Validierung und Warnung
-if [[ -z "$INTERNAL_IP" ]] || [[ "$INTERNAL_IP" == "127.0.0.1" ]]; then
-    echo ""
-    echo -e "${RED}⚠️  WARNUNG: 127.0.0.1 erlaubt NUR lokalen Zugriff!${NC}"
-    echo -e "${YELLOW}Redis wird NICHT über das Netzwerk erreichbar sein.${NC}"
-    echo ""
-    read -p "Wirklich fortfahren mit 127.0.0.1? [y/N]: " confirm
-    if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-        read -p "Geben Sie die interne Server-IP ein: " INTERNAL_IP
-        if [[ -z "$INTERNAL_IP" ]]; then
-            echo "Installation abgebrochen."
-            exit 1
-        fi
-    fi
+get_network() {
+    awk -v key="$1:" '$1 == key {gsub(/["\047]/, "", $2); print $2; exit}' "$SYSTEM_YAML"
+}
+
+# Asks until the answer is a plain IP address or host name
+ask_address() {
+    local prompt="$1" default="$2" answer
+    while true; do
+        read -p "$prompt [$default]: " answer
+        answer=${answer:-$default}
+        [[ "$answer" =~ ^[A-Za-z0-9.-]+$ ]] && break
+        echo "Please enter an IP address or host name." >&2
+    done
+    echo "$answer"
+}
+
+CURRENT_INTERNAL=$(get_network internal_ip)
+if [[ -z "$CURRENT_INTERNAL" || "$CURRENT_INTERNAL" == "localhost" ]]; then
+    CURRENT_INTERNAL=$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K[0-9.]+' || true)
 fi
+CURRENT_PUBLIC=$(get_network public_ip)
 
-INTERNAL_IP=${INTERNAL_IP:-127.0.0.1}
 echo ""
-echo "Public IP/Domain (für RedisInsight und externe URLs):"
-read -p "Public IP/domain (default: 127.0.0.1): " PUBLIC_IP
-PUBLIC_IP=${PUBLIC_IP:-127.0.0.1}
+echo "Internal IP: the address of this server that Redis listens on."
+echo "  • Use the address in your private network, e.g. 10.0.0.5"
+echo "  • 127.0.0.1 allows connections from this server only"
+echo "  • 0.0.0.0 listens on all addresses. Protect the ports with a firewall."
+while true; do
+    INTERNAL_IP=$(ask_address "Internal IP" "${CURRENT_INTERNAL:-127.0.0.1}")
+    [[ "$INTERNAL_IP" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && break
+    echo "Docker needs an IP address here, not a host name."
+done
+echo ""
+echo "Public IP or domain: used in links for customers, e.g. to RedisInsight."
+PUBLIC_IP=$(ask_address "Public IP or domain" "${CURRENT_PUBLIC:-localhost}")
 
-sed -i "s/internal_ip: localhost/internal_ip: $INTERNAL_IP/g" "/etc/cachepilot/system.yaml"
-sed -i "s/public_ip: localhost/public_ip: $PUBLIC_IP/g" "/etc/cachepilot/system.yaml"
+sed -i -e "s/^  internal_ip: .*/  internal_ip: $INTERNAL_IP/" \
+    -e "s/^  public_ip: .*/  public_ip: $PUBLIC_IP/" "$SYSTEM_YAML"
 echo -e "${GREEN}✓${NC} Configuration updated"
 echo ""
 
@@ -271,8 +271,7 @@ echo ""
 
 echo -e "${BLUE}[9/10]${NC} Server Configuration..."
 
-read -p "Server domain/IP (default: localhost): " SERVER_DOMAIN
-SERVER_DOMAIN=${SERVER_DOMAIN:-localhost}
+SERVER_DOMAIN=$(ask_address "Domain or IP of the web interface" "${PUBLIC_IP/127.0.0.1/localhost}")
 
 read -p "Use SSL/HTTPS? (y/N): " USE_SSL
 USE_SSL=${USE_SSL:-N}
@@ -283,40 +282,33 @@ else
     SERVER_URL="http://$SERVER_DOMAIN"
 fi
 
-sed -i "s|url: http://localhost|url: $SERVER_URL|g" "/etc/cachepilot/frontend.yaml" 2>/dev/null || true
-sed -i "s|http://localhost|$SERVER_URL|g" "/etc/cachepilot/api.yaml" 2>/dev/null || true
-sed -i "s|http://localhost:3000|$SERVER_URL|g" "/etc/cachepilot/api.yaml" 2>/dev/null || true
+sed -i "s|\"http://localhost\"|\"$SERVER_URL\"|" /etc/cachepilot/api.yaml
 
-# Server domain in system.yaml speichern
 if [[ "$SERVER_DOMAIN" != "localhost" ]]; then
-    sed -i "s/server_url: .*/server_url: $SERVER_DOMAIN/" "/etc/cachepilot/system.yaml"
+    sed -i "s/^  server_url: .*/  server_url: $SERVER_DOMAIN/" "/etc/cachepilot/system.yaml"
 fi
 
-export SERVER_DOMAIN SERVER_URL USE_SSL
+# The API reads its settings only at startup
+[ "$API_INSTALLED" = false ] || systemctl try-restart cachepilot-api.service
 echo ""
 
 echo -e "${BLUE}[10/10]${NC} Frontend Setup..."
 
-if command -v node &> /dev/null && command -v npm &> /dev/null; then
-    read -p "Install Frontend with nginx? (Y/n): " INSTALL_FRONTEND
-    INSTALL_FRONTEND=${INSTALL_FRONTEND:-Y}
-    
-    if [[ "$INSTALL_FRONTEND" =~ ^[Yy]$ ]]; then
-        if [ -x "$INSTALL_DIR/install/scripts/setup-frontend.sh" ]; then
-            bash "$INSTALL_DIR/install/scripts/setup-frontend.sh"
-            FRONTEND_INSTALLED=true
-        else
-            FRONTEND_INSTALLED=false
-        fi
-        
-        if [ "$FRONTEND_INSTALLED" = true ] && [ -x "$INSTALL_DIR/install/scripts/setup-nginx.sh" ]; then
-            bash "$INSTALL_DIR/install/scripts/setup-nginx.sh" "$SERVER_DOMAIN" "$USE_SSL"
-            NGINX_INSTALLED=true
-        else
-            NGINX_INSTALLED=false
-        fi
+read -p "Install Frontend with nginx? (Y/n): " INSTALL_FRONTEND
+INSTALL_FRONTEND=${INSTALL_FRONTEND:-Y}
+
+if [[ "$INSTALL_FRONTEND" =~ ^[Yy]$ ]]; then
+    if [ -x "$INSTALL_DIR/install/scripts/setup-frontend.sh" ]; then
+        bash "$INSTALL_DIR/install/scripts/setup-frontend.sh"
+        FRONTEND_INSTALLED=true
     else
         FRONTEND_INSTALLED=false
+    fi
+    
+    if [ "$FRONTEND_INSTALLED" = true ] && [ -x "$INSTALL_DIR/install/scripts/setup-nginx.sh" ]; then
+        bash "$INSTALL_DIR/install/scripts/setup-nginx.sh" "$SERVER_DOMAIN" "$USE_SSL"
+        NGINX_INSTALLED=true
+    else
         NGINX_INSTALLED=false
     fi
 else
@@ -336,7 +328,7 @@ echo "  cachepilot health"
 echo ""
 
 if [ "$API_INSTALLED" = true ]; then
-echo "API: http://localhost:8000/docs"
+echo "API: http://localhost:8000/api/v1/ (see docs/API.md)"
 fi
 
 if [ "$FRONTEND_INSTALLED" = true ]; then

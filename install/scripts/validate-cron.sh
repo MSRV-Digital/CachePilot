@@ -46,13 +46,11 @@ test_command() {
     
     if eval "$command" > /dev/null 2>&1; then
         echo -e "${GREEN}✓ PASSED${NC}"
-        ((PASSED++))
-        return 0
+        PASSED=$((PASSED + 1))
     else
         echo -e "${RED}✗ FAILED${NC}"
         echo "  Command: $command"
-        ((FAILED++))
-        return 1
+        FAILED=$((FAILED + 1))
     fi
 }
 
@@ -74,13 +72,13 @@ test_command_verbose() {
     if eval "$command" 2>&1; then
         echo "----------------------------------------"
         echo -e "${GREEN}✓ PASSED${NC}"
-        ((PASSED++))
+        PASSED=$((PASSED + 1))
         echo ""
         return 0
     else
         echo "----------------------------------------"
         echo -e "${RED}✗ FAILED${NC}"
-        ((FAILED++))
+        FAILED=$((FAILED + 1))
         echo ""
         return 1
     fi
@@ -90,11 +88,11 @@ test_command_verbose() {
 echo -e "${BLUE}[1/6]${NC} Checking cron configuration file..."
 if [ -f "$CRON_FILE" ]; then
     echo -e "${GREEN}✓${NC} Cron file exists: $CRON_FILE"
-    ((PASSED++))
+    PASSED=$((PASSED + 1))
 else
     echo -e "${RED}✗${NC} Cron file not found: $CRON_FILE"
     echo "Run: sudo bash $BASE_DIR/install/scripts/setup-cron.sh"
-    ((FAILED++))
+    FAILED=$((FAILED + 1))
     exit 1
 fi
 echo ""
@@ -105,15 +103,15 @@ if [ -f "$MAINTENANCE_SCRIPT" ]; then
     echo -e "${GREEN}✓${NC} Maintenance script exists"
     if [ -x "$MAINTENANCE_SCRIPT" ]; then
         echo -e "${GREEN}✓${NC} Maintenance script is executable"
-        ((PASSED++))
+        PASSED=$((PASSED + 1))
     else
         echo -e "${RED}✗${NC} Maintenance script is not executable"
         echo "Run: sudo chmod +x $MAINTENANCE_SCRIPT"
-        ((FAILED++))
+        FAILED=$((FAILED + 1))
     fi
 else
     echo -e "${RED}✗${NC} Maintenance script not found: $MAINTENANCE_SCRIPT"
-    ((FAILED++))
+    FAILED=$((FAILED + 1))
 fi
 echo ""
 
@@ -121,10 +119,10 @@ echo ""
 echo -e "${BLUE}[3/6]${NC} Checking CachePilot CLI..."
 if [ -f "$CACHEPILOT_CLI" ] && [ -x "$CACHEPILOT_CLI" ]; then
     echo -e "${GREEN}✓${NC} CLI exists and is executable"
-    ((PASSED++))
+    PASSED=$((PASSED + 1))
 else
     echo -e "${RED}✗${NC} CLI not found or not executable: $CACHEPILOT_CLI"
-    ((FAILED++))
+    FAILED=$((FAILED + 1))
 fi
 echo ""
 
@@ -138,11 +136,11 @@ echo ""
 echo -e "${BLUE}[5/6]${NC} Checking cron service..."
 if systemctl is-active --quiet cron 2>/dev/null || service cron status > /dev/null 2>&1; then
     echo -e "${GREEN}✓${NC} Cron service is running"
-    ((PASSED++))
+    PASSED=$((PASSED + 1))
 else
     echo -e "${RED}✗${NC} Cron service is not running"
     echo "Run: sudo systemctl start cron"
-    ((FAILED++))
+    FAILED=$((FAILED + 1))
 fi
 echo ""
 
@@ -151,10 +149,10 @@ echo -e "${BLUE}[6/6]${NC} Current cron configuration:"
 echo "----------------------------------------"
 if [ -f "$CRON_FILE" ]; then
     grep -v '^#' "$CRON_FILE" | grep -v '^$' || echo "(no active cron jobs)"
-    ((PASSED++))
+    PASSED=$((PASSED + 1))
 else
     echo "No cron file found"
-    ((FAILED++))
+    FAILED=$((FAILED + 1))
 fi
 echo "----------------------------------------"
 echo ""

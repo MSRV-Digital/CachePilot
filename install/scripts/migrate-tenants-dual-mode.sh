@@ -59,14 +59,14 @@ for tenant_dir in "$TENANTS_DIR"/*; do
     
     if [ ! -f "$config_file" ]; then
         echo -e "${YELLOW}⚠${NC} Skipping $tenant: config.env not found"
-        ((SKIPPED_COUNT++))
+        SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
         continue
     fi
     
     # Check if already migrated
     if grep -q "^SECURITY_MODE=" "$config_file" 2>/dev/null; then
         echo -e "${BLUE}→${NC} Already migrated: $tenant"
-        ((SKIPPED_COUNT++))
+        SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
         continue
     fi
     
@@ -92,10 +92,10 @@ for tenant_dir in "$TENANTS_DIR"/*; do
             echo -e "  ${GREEN}✓${NC} Migrated: PORT=$CURRENT_PORT → PORT_TLS=$CURRENT_PORT"
             echo -e "  ${GREEN}✓${NC} Added: SECURITY_MODE=tls-only"
             echo -e "  ${GREEN}✓${NC} Added: PORT_PLAIN= (empty, TLS-only mode)"
-            ((MIGRATED_COUNT++))
+            MIGRATED_COUNT=$((MIGRATED_COUNT + 1))
         else
             echo -e "  ${RED}✗${NC} Failed to migrate config file"
-            ((FAILED_COUNT++))
+            FAILED_COUNT=$((FAILED_COUNT + 1))
         fi
     else
         # No PORT field found - might be corrupted
@@ -111,7 +111,7 @@ for tenant_dir in "$TENANTS_DIR"/*; do
         } >> "$config_file"
         
         echo -e "  ${YELLOW}⚠${NC} Added security fields, but PORT_TLS is empty - tenant may need reconfiguration"
-        ((FAILED_COUNT++))
+        FAILED_COUNT=$((FAILED_COUNT + 1))
     fi
 done
 

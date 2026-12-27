@@ -136,29 +136,31 @@ echo -e "${GREEN}✓${NC} THP disabled"
 echo ""
 echo "Configuring Docker daemon for performance..."
 
-cat > /etc/docker/daemon.json << 'EOF'
-{
-  "log-driver": "json-file",
-  "log-opts": {
-    "max-size": "10m",
-    "max-file": "3"
-  },
-  "default-address-pools": [
-    {
-      "base": "172.17.0.0/12",
-      "size": 24
-    }
-  ],
-  "mtu": 1500,
-  "storage-driver": "overlay2",
-  "userland-proxy": false
-}
-EOF
+DAEMON_JSON=/etc/docker/daemon.json
+mkdir -p /etc/docker
+[ -s "$DAEMON_JSON" ] || echo '{}' > "$DAEMON_JSON"
 
-systemctl daemon-reload
-systemctl restart docker
+# Settings that are already there win
+jq '{"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}, "userland-proxy": false}
+    + (if has("log-driver") and (has("log-opts") | not) then {"log-opts": {}} else {} end) + .' \
+    "$DAEMON_JSON" > "$DAEMON_JSON.new"
 
-echo -e "${GREEN}✓${NC} Docker daemon configured"
+if jq -e --slurpfile old "$DAEMON_JSON" '. == $old[0]' "$DAEMON_JSON.new" > /dev/null; then
+    rm "$DAEMON_JSON.new"
+    echo -e "${GREEN}✓${NC} Docker daemon already configured"
+else
+    cp "$DAEMON_JSON" "$DAEMON_JSON.before-cachepilot"
+    mv "$DAEMON_JSON.new" "$DAEMON_JSON"
+    
+    # A restart stops every container, and memory-only tenants lose their data
+    if [ -n "$(docker ps -q)" ]; then
+        echo -e "${YELLOW}⚠${NC} Docker daemon configured, active after its next restart"
+        echo "  Docker was not restarted, because that would delete the data of memory-only tenants"
+    else
+        systemctl restart docker
+        echo -e "${GREEN}✓${NC} Docker daemon configured"
+    fi
+fi
 
 echo ""
 echo "=========================================="

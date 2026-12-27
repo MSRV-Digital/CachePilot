@@ -93,13 +93,11 @@ load_system_config() {
     CONFIG_CERTS[city]="${CONFIG_certificates_city}"
     CONFIG_CERTS[validity_days]="${CONFIG_certificates_validity_days}"
     
-    CONFIG_MONITORING[health_check_interval]="${CONFIG_monitoring_health_check_interval}"
-    CONFIG_MONITORING[alert_retention_days]="${CONFIG_monitoring_alert_retention_days}"
-    CONFIG_MONITORING[metrics_retention_days]="${CONFIG_monitoring_metrics_retention_days}"
+    CONFIG_MONITORING[alert_retention_days]="${CONFIG_monitoring_alert_retention_days:-30}"
+    CONFIG_MONITORING[metrics_retention_days]="${CONFIG_monitoring_metrics_retention_days:-90}"
     
-    CONFIG_BACKUP[retention_days]="${CONFIG_backup_retention_days}"
-    CONFIG_BACKUP[compression]="${CONFIG_backup_compression}"
-    CONFIG_BACKUP[verify_after_backup]="${CONFIG_backup_verify_after_backup}"
+    CONFIG_BACKUP[retention_days]="${CONFIG_backup_retention_days:-30}"
+    CONFIG_BACKUP[verify_after_backup]="${CONFIG_backup_verify_after_backup:-true}"
     
     BASE_DIR="${BASE_DIR:-${CONFIG_PATHS[base_dir]}}"
     TENANTS_DIR="${TENANTS_DIR:-${CONFIG_PATHS[tenants_dir]}}"

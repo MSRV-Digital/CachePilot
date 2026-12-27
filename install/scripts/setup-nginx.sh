@@ -67,555 +67,197 @@ chmod 755 /var/www/html
 [ -z "$SERVER_NAME" ] && read -p "Server domain (default: localhost): " SERVER_NAME && SERVER_NAME=${SERVER_NAME:-localhost}
 [ -z "$ENABLE_SSL" ] && read -p "Enable SSL? (y/N): " ENABLE_SSL && ENABLE_SSL=${ENABLE_SSL:-N}
 
-
-cat > "$NGINX_SITE_AVAILABLE" << EOF
-# CachePilot nginx Configuration
-
-server {
-    listen 80;
-    server_name $SERVER_NAME;
-    
-    root $FRONTEND_DIST;
-    index index.html;
-    
-    add_header X-Frame-Options "SAMEORIGIN" always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-XSS-Protection "1; mode=block" always;
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' http://localhost:8000 https://localhost:8000;" always;
-    
-    location /.well-known/acme-challenge/ {
-        root /var/www/html;
-        try_files \$uri =404;
-    }
-    
-    location / {
-        try_files \$uri \$uri/ /index.html;
-        
-        location = /index.html {
-            add_header Cache-Control "no-cache, no-store, must-revalidate";
-            expires 0;
-        }
-    }
-    
-    location /api/ {
-        proxy_pass http://localhost:8000;
-        proxy_http_version 1.1;
-        
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_cache_bypass \$http_upgrade;
-        
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        
-        # Pass through API authentication headers
-        proxy_set_header X-API-Key \$http_x_api_key;
-        
-        proxy_connect_timeout 120s;
-        proxy_send_timeout 120s;
-        proxy_read_timeout 120s;
-    }
-    
-    location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
-        expires 1y;
-        add_header Cache-Control "public, immutable";
-        access_log off;
-    }
-    
-    gzip on;
-    gzip_vary on;
-    gzip_min_length 1024;
-    gzip_proxied any;
-    gzip_types text/plain text/css text/javascript application/javascript application/json application/xml application/xml+rss image/svg+xml;
-    
-    access_log /var/log/nginx/cachepilot-access.log;
-    error_log /var/log/nginx/cachepilot-error.log;
-}
-EOF
-
-[ -L "$NGINX_SITE_ENABLED" ] && rm "$NGINX_SITE_ENABLED"
-ln -s "$NGINX_SITE_AVAILABLE" "$NGINX_SITE_ENABLED"
-
-# The API listens on localhost only. Other servers reach it through this site.
-INTERNAL_IP=$(grep -m1 'internal_ip:' /etc/cachepilot/system.yaml | awk '{print $2}')
-if [[ "$INTERNAL_IP" =~ ^[0-9.]+$ ]]; then
-    sed "s/__INTERNAL_IP__/$INTERNAL_IP/" "$BASE_DIR/install/nginx/cachepilot-internal.conf" \
-        > /etc/nginx/sites-available/cachepilot-internal
-    ln -sf /etc/nginx/sites-available/cachepilot-internal /etc/nginx/sites-enabled/cachepilot-internal
+if [[ ! "$SERVER_NAME" =~ ^[A-Za-z0-9.-]+$ ]]; then
+    echo -e "${RED}✗${NC} Invalid server domain: $SERVER_NAME"
+    exit 1
 fi
 
-nginx -t 2>&1 | grep -q "successful" || { echo -e "${RED}✗${NC} Invalid config"; nginx -t; exit 1; }
+HEADERS_FILE="/etc/nginx/snippets/cachepilot-headers.conf"
+SAVED_SITE=""
+if [ -f "$NGINX_SITE_AVAILABLE" ]; then
+    SAVED_SITE="${NGINX_SITE_AVAILABLE}.before-cachepilot-setup"
+    cp "$NGINX_SITE_AVAILABLE" "$SAVED_SITE"
+fi
 
-systemctl restart nginx
-systemctl enable nginx
-echo -e "${GREEN}✓${NC} nginx configured"
-echo ""
-
-if [[ "$ENABLE_SSL" =~ ^[Yy]$ ]]; then
-    echo "Setting up SSL..."
-    
-    if ! command -v certbot &> /dev/null; then
-        wait_for_apt_lock || { echo "Continuing without SSL..."; return 0; }
-        apt-get update -qq && apt-get install -y certbot python3-certbot-nginx
-    fi
-    
-    read -p "Email for Let's Encrypt (or Enter to skip): " LE_EMAIL
-    
-    if [ -z "$LE_EMAIL" ]; then
-        read -p "Create self-signed certificate? (Y/n): " USE_SELFSIGNED
-        if [[ "${USE_SELFSIGNED:-Y}" =~ ^[Yy]$ ]]; then
-            CERT_DIR="/etc/ssl/certs"
-            KEY_DIR="/etc/ssl/private"
-            CERT_NAME="cachepilot-$SERVER_NAME"
-            
-            openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
-                -keyout "$KEY_DIR/$CERT_NAME.key" \
-                -out "$CERT_DIR/$CERT_NAME.crt" \
-                -subj "/C=DE/ST=State/L=City/O=CachePilot/CN=$SERVER_NAME" 2>/dev/null
-            
-            if [ $? -eq 0 ]; then
-                cat > "$NGINX_SITE_AVAILABLE" << 'EOF_NGINX'
-# CachePilot nginx Configuration
-# Generated: $(date)
-
-# HTTP Server - Redirect to HTTPS
-server {
-    listen 80;
-    server_name SERVER_NAME_PLACEHOLDER;
-    
-    return 301 https://$server_name$request_uri;
+# Headers for the web interface. nginx drops inherited headers in a location that
+# adds its own, so every location includes this file. The API sends its own.
+write_headers() {
+    mkdir -p "$(dirname "$HEADERS_FILE")"
+    cat > "$HEADERS_FILE" << 'EOF'
+add_header X-Frame-Options "SAMEORIGIN" always;
+add_header X-Content-Type-Options "nosniff" always;
+add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" always;
+EOF
 }
 
-# HTTPS Server with Self-Signed Certificate
-server {
-    listen 443 ssl http2;
-    server_name SERVER_NAME_PLACEHOLDER;
-    
-    # SSL Configuration - Self-Signed Certificate
-    ssl_certificate CERT_DIR_PLACEHOLDER/CERT_NAME_PLACEHOLDER.crt;
-    ssl_certificate_key KEY_DIR_PLACEHOLDER/CERT_NAME_PLACEHOLDER.key;
-    
-    # SSL Security Settings
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_ciphers HIGH:!aNULL:!MD5;
-    ssl_prefer_server_ciphers on;
-    
-    # Frontend root
-    root FRONTEND_DIST_PLACEHOLDER;
-    index index.html;
-    
-    # Security headers
-    add_header X-Frame-Options "SAMEORIGIN" always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-XSS-Protection "1; mode=block" always;
-    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' http://localhost:8000 https://localhost:8000;" always;
-    
-    # Let's Encrypt ACME Challenge - Must be before SPA routing
-    location /.well-known/acme-challenge/ {
-        root /var/www/html;
-        try_files $uri =404;
-    }
-    
-    # Frontend - SPA routing
-    location / {
-        try_files $uri $uri/ /index.html;
-        
-        # Disable caching for index.html
-        location = /index.html {
-            add_header Cache-Control "no-cache, no-store, must-revalidate";
-            expires 0;
-        }
-    }
-    
-    # API Reverse Proxy
-    location /api/ {
-        proxy_pass http://localhost:8000;
-        proxy_http_version 1.1;
-        
-        # WebSocket support
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_cache_bypass $http_upgrade;
-        
-        # Headers
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        
-        # Timeouts - Increased for long-running operations like tenant creation
-        proxy_connect_timeout 120s;
-        proxy_send_timeout 120s;
-        proxy_read_timeout 120s;
-    }
-    
-    # Static assets caching
-    location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
-        expires 1y;
-        add_header Cache-Control "public, immutable";
-        access_log off;
-    }
-    
-    # Enable gzip compression
-    gzip on;
-    gzip_vary on;
-    gzip_min_length 1024;
-    gzip_proxied any;
-    gzip_types
-        text/plain
-        text/css
-        text/javascript
-        application/javascript
-        application/json
-        application/xml
-        application/xml+rss
-        image/svg+xml;
-    
-    # Logs
-    access_log /var/log/nginx/cachepilot-access.log;
-    error_log /var/log/nginx/cachepilot-error.log;
-}
-EOF_NGINX
-                
-                # Replace placeholders
-                sed -i "s|SERVER_NAME_PLACEHOLDER|$SERVER_NAME|g" "$NGINX_SITE_AVAILABLE"
-                sed -i "s|CERT_DIR_PLACEHOLDER|$CERT_DIR|g" "$NGINX_SITE_AVAILABLE"
-                sed -i "s|KEY_DIR_PLACEHOLDER|$KEY_DIR|g" "$NGINX_SITE_AVAILABLE"
-                sed -i "s|CERT_NAME_PLACEHOLDER|$CERT_NAME|g" "$NGINX_SITE_AVAILABLE"
-                sed -i "s|FRONTEND_DIST_PLACEHOLDER|$FRONTEND_DIST|g" "$NGINX_SITE_AVAILABLE"
-                
-                # Test and reload nginx
-                if nginx -t 2>&1 | grep -q "successful"; then
-                    systemctl reload nginx
-                    echo -e "${GREEN}✓${NC} nginx reloaded with self-signed certificate"
-                    echo ""
-                    echo -e "${YELLOW}⚠${NC} Using self-signed certificate"
-                    echo "  Certificate: $CERT_DIR/$CERT_NAME.crt"
-                    echo "  Key: $KEY_DIR/$CERT_NAME.key"
-                    echo ""
-                    echo -e "${YELLOW}⚠${NC} Browser will show security warning for self-signed certificates"
-                    echo "  You can replace with Let's Encrypt certificate later:"
-                    echo "  certbot --nginx -d $SERVER_NAME --email your@email.com"
-                    echo ""
-                    echo -e "${GREEN}Frontend now available at: https://$SERVER_NAME/${NC}"
-                    echo -e "${GREEN}API now available at: https://$SERVER_NAME/api/${NC}"
-                else
-                    echo -e "${RED}✗${NC} nginx configuration test failed"
-                    nginx -t
-                fi
-            else
-                echo -e "${RED}✗${NC} Failed to create self-signed certificate"
-                echo "Continuing with HTTP only"
-            fi
-        else
-            echo "Continuing with HTTP only"
-            echo "You can setup SSL manually later:"
-            echo "  certbot --nginx -d $SERVER_NAME --email your@email.com"
-        fi
-    elif [ -n "$LE_EMAIL" ]; then
-        echo "Running certbot with email: $LE_EMAIL"
-        echo "Using webroot mode to avoid nginx config conflicts..."
-        
-        # Use webroot mode instead of nginx mode to avoid conflicts with SPA routing
-        if certbot certonly --webroot -w /var/www/html -d "$SERVER_NAME" --non-interactive --agree-tos --email "$LE_EMAIL" --deploy-hook "systemctl reload nginx"; then
-            echo -e "${GREEN}✓${NC} SSL certificate obtained!"
-            
-            # Now manually configure nginx for SSL
-            CERT_PATH="/etc/letsencrypt/live/$SERVER_NAME/fullchain.pem"
-            KEY_PATH="/etc/letsencrypt/live/$SERVER_NAME/privkey.pem"
-            
-            cat > "$NGINX_SITE_AVAILABLE" << EOF
-# CachePilot nginx Configuration
-# Generated: $(date)
-# SSL Certificate from Let's Encrypt
-
-# HTTP Server - Redirect to HTTPS
-server {
-    listen 80;
-    server_name $SERVER_NAME;
-    
-    # Let's Encrypt ACME Challenge
-    location /.well-known/acme-challenge/ {
+# Writes the site. With a certificate and key as arguments it serves HTTPS and
+# redirects HTTP, without them it serves HTTP only.
+write_site() {
+    local cert="${1:-}" key="${2:-}"
+    local acme="    location /.well-known/acme-challenge/ {
         root /var/www/html;
         try_files \$uri =404;
-    }
+    }"
+    local listen="    listen 80;
+    server_name $SERVER_NAME;"
     
-    # Redirect all other traffic to HTTPS
+    echo "# CachePilot nginx Configuration" > "$NGINX_SITE_AVAILABLE"
+    
+    if [ -n "$cert" ]; then
+        cat >> "$NGINX_SITE_AVAILABLE" << EOF
+
+server {
+$listen
+    
+$acme
+    
     location / {
-        return 301 https://\$server_name\$request_uri;
+        return 301 https://\$host\$request_uri;
     }
 }
-
-# HTTPS Server with Let's Encrypt Certificate
-server {
-    listen 443 ssl http2;
+EOF
+        listen="    listen 443 ssl http2;
     server_name $SERVER_NAME;
     
-    # SSL Configuration - Let's Encrypt
-    ssl_certificate $CERT_PATH;
-    ssl_certificate_key $KEY_PATH;
-    
-    # SSL Security Settings
+    ssl_certificate $cert;
+    ssl_certificate_key $key;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_ciphers HIGH:!aNULL:!MD5;
     ssl_prefer_server_ciphers on;
     ssl_session_cache shared:SSL:10m;
-    ssl_session_timeout 10m;
+    ssl_session_timeout 10m;"
+    fi
     
-    # Frontend root
+    cat >> "$NGINX_SITE_AVAILABLE" << EOF
+
+server {
+$listen
+    
     root $FRONTEND_DIST;
-    index index.html;
     
-    # Security headers
-    add_header X-Frame-Options "SAMEORIGIN" always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-XSS-Protection "1; mode=block" always;
-    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' http://localhost:8000 https://localhost:8000;" always;
+$acme
     
-    # Frontend - SPA routing
-    location / {
-        try_files \$uri \$uri/ /index.html;
-        
-        # Disable caching for index.html
-        location = /index.html {
-            add_header Cache-Control "no-cache, no-store, must-revalidate";
-            expires 0;
-        }
-    }
-    
-    # API Reverse Proxy
-    location /api/ {
-        proxy_pass http://localhost:8000;
-        proxy_http_version 1.1;
-        
-        # WebSocket support
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_cache_bypass \$http_upgrade;
-        
-        # Headers
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        
-        # Timeouts
-        proxy_connect_timeout 120s;
-        proxy_send_timeout 120s;
-        proxy_read_timeout 120s;
-    }
-    
-    # Static assets caching
-    location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
-        expires 1y;
-        add_header Cache-Control "public, immutable";
+    # File names in assets/ change with their content, so browsers can keep them
+    location /assets/ {
+        include $HEADERS_FILE;
+        add_header Cache-Control "public, max-age=31536000, immutable";
         access_log off;
-    }
-    
-    # Enable gzip compression
-    gzip on;
-    gzip_vary on;
-    gzip_min_length 1024;
-    gzip_proxied any;
-    gzip_types
-        text/plain
-        text/css
-        text/javascript
-        application/javascript
-        application/json
-        application/xml
-        application/xml+rss
-        image/svg+xml;
-    
-    # Logs
-    access_log /var/log/nginx/cachepilot-access.log;
-    error_log /var/log/nginx/cachepilot-error.log;
-}
-EOF
-            
-            # Test and reload nginx
-            if nginx -t 2>&1 | grep -q "successful"; then
-                systemctl reload nginx
-                echo -e "${GREEN}✓${NC} nginx configured with Let's Encrypt certificate"
-                echo ""
-                echo "Certificate details:"
-                certbot certificates
-                echo ""
-                echo -e "${GREEN}Frontend now available at: https://$SERVER_NAME/${NC}"
-                echo -e "${GREEN}API now available at: https://$SERVER_NAME/api/${NC}"
-            else
-                echo -e "${RED}✗${NC} nginx configuration test failed"
-                nginx -t
-            fi
-        else
-            echo -e "${YELLOW}⚠${NC} Let's Encrypt certificate failed."
-            echo "Creating self-signed certificate as fallback..."
-            echo ""
-            
-            # Create self-signed certificate
-            CERT_DIR="/etc/ssl/certs"
-            KEY_DIR="/etc/ssl/private"
-            CERT_NAME="cachepilot-$SERVER_NAME"
-            
-            # Generate self-signed certificate (valid for 365 days)
-            openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
-                -keyout "$KEY_DIR/$CERT_NAME.key" \
-                -out "$CERT_DIR/$CERT_NAME.crt" \
-                -subj "/C=DE/ST=State/L=City/O=CachePilot/CN=$SERVER_NAME" \
-                2>/dev/null
-            
-            if [ $? -eq 0 ]; then
-                echo -e "${GREEN}✓${NC} Self-signed certificate created"
-                
-                # Replace the entire HTTP server block with HTTP redirect + HTTPS server
-                cat > "$NGINX_SITE_AVAILABLE" << EOF
-# CachePilot nginx Configuration
-# Generated: $(date)
-
-# HTTP Server - Redirect to HTTPS
-server {
-    listen 80;
-    server_name $SERVER_NAME;
-    
-    return 301 https://\$server_name\$request_uri;
-}
-
-# HTTPS Server with Self-Signed Certificate
-server {
-    listen 443 ssl http2;
-    server_name $SERVER_NAME;
-    
-    # SSL Configuration - Self-Signed Certificate
-    ssl_certificate $CERT_DIR/$CERT_NAME.crt;
-    ssl_certificate_key $KEY_DIR/$CERT_NAME.key;
-    
-    # SSL Security Settings
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_ciphers HIGH:!aNULL:!MD5;
-    ssl_prefer_server_ciphers on;
-    
-    # Frontend root
-    root $FRONTEND_DIST;
-    index index.html;
-    
-    # Security headers
-    add_header X-Frame-Options "SAMEORIGIN" always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-XSS-Protection "1; mode=block" always;
-    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' http://localhost:8000 https://localhost:8000;" always;
-    
-    # Let's Encrypt ACME Challenge - Must be before SPA routing
-    location /.well-known/acme-challenge/ {
-        root /var/www/html;
         try_files \$uri =404;
     }
     
-    # Frontend - SPA routing
     location / {
-        try_files \$uri \$uri/ /index.html;
-        
-        # Disable caching for index.html
-        location = /index.html {
-            add_header Cache-Control "no-cache, no-store, must-revalidate";
-            expires 0;
-        }
+        include $HEADERS_FILE;
+        add_header Cache-Control "no-cache";
+        try_files \$uri /index.html;
     }
     
-    # API Reverse Proxy
     location /api/ {
-        proxy_pass http://localhost:8000;
+        proxy_pass http://127.0.0.1:8000;
         proxy_http_version 1.1;
-        
-        # WebSocket support
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_cache_bypass \$http_upgrade;
-        
-        # Headers
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
         
-        # Timeouts - Increased for long-running operations like tenant creation
-        proxy_connect_timeout 120s;
-        proxy_send_timeout 120s;
-        proxy_read_timeout 120s;
+        # Longer than the API's own limit of 115s, so its error message arrives
+        proxy_connect_timeout 10s;
+        proxy_send_timeout 130s;
+        proxy_read_timeout 130s;
     }
     
-    # Static assets caching
-    location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
-        expires 1y;
-        add_header Cache-Control "public, immutable";
-        access_log off;
-    }
-    
-    # Enable gzip compression
     gzip on;
     gzip_vary on;
     gzip_min_length 1024;
     gzip_proxied any;
-    gzip_types
-        text/plain
-        text/css
-        text/javascript
-        application/javascript
-        application/json
-        application/xml
-        application/xml+rss
-        image/svg+xml;
+    gzip_types text/plain text/css text/javascript application/javascript application/json image/svg+xml;
     
-    # Logs
     access_log /var/log/nginx/cachepilot-access.log;
     error_log /var/log/nginx/cachepilot-error.log;
 }
 EOF
-                
-                # Test and reload nginx
-                if nginx -t 2>&1 | grep -q "successful"; then
-                    systemctl reload nginx
-                    echo -e "${GREEN}✓${NC} nginx reloaded with self-signed certificate"
-                    echo ""
-                    echo -e "${YELLOW}⚠${NC} Using self-signed certificate"
-                    echo "  Certificate: $CERT_DIR/$CERT_NAME.crt"
-                    echo "  Key: $KEY_DIR/$CERT_NAME.key"
-                    echo ""
-                    echo -e "${YELLOW}⚠${NC} Browser will show security warning for self-signed certificates"
-                    echo "  You can replace with Let's Encrypt certificate later:"
-                    echo "  certbot --nginx -d $SERVER_NAME"
-                    echo ""
-                    echo -e "${GREEN}Frontend now available at: https://$SERVER_NAME/${NC}"
-                    echo -e "${GREEN}API now available at: https://$SERVER_NAME/api/${NC}"
-                else
-                    echo -e "${RED}✗${NC} nginx configuration test failed"
-                    nginx -t
-                fi
-            else
-                echo -e "${RED}✗${NC} Failed to create self-signed certificate"
-                echo "You can setup SSL manually:"
-                echo "  certbot --nginx -d $SERVER_NAME"
-            fi
+}
+
+# A broken configuration must not stay, or nginx fails at the next reboot.
+activate_site() {
+    ln -sf "$NGINX_SITE_AVAILABLE" "$NGINX_SITE_ENABLED"
+    
+    if ! nginx -t; then
+        echo -e "${RED}✗${NC} Invalid nginx configuration, the old one stays active"
+        if [ -n "$SAVED_SITE" ]; then
+            cp "$SAVED_SITE" "$NGINX_SITE_AVAILABLE"
+        else
+            rm -f "$NGINX_SITE_ENABLED" "$NGINX_SITE_AVAILABLE"
         fi
-    else
-        echo "No email provided. You can setup SSL manually:"
-        echo "  certbot --nginx -d $SERVER_NAME"
+        exit 1
     fi
-    echo ""
+    systemctl enable nginx
+    systemctl reload-or-restart nginx
+}
+
+self_signed_site() {
+    local cert="/etc/ssl/certs/cachepilot-$SERVER_NAME.crt"
+    local key="/etc/ssl/private/cachepilot-$SERVER_NAME.key"
+    
+    if [ ! -f "$cert" ] || [ ! -f "$key" ]; then
+        (umask 077; openssl req -x509 -nodes -days 1095 -newkey rsa:2048 -keyout "$key" -out "$cert" \
+            -subj "/O=CachePilot/CN=$SERVER_NAME" 2>/dev/null)
+        chmod 644 "$cert"
+    fi
+    write_site "$cert" "$key"
+    activate_site
+    echo -e "${YELLOW}⚠${NC} Using a self-signed certificate, browsers will show a warning"
+    echo "  Run this script again to request a certificate from Let's Encrypt"
+}
+
+write_headers
+
+# The API listens on localhost only. Other servers reach it through this site. With
+# localhost or 0.0.0.0 as internal IP it would take the port the API itself uses.
+INTERNAL_IP=$(awk '$1 == "internal_ip:" {gsub(/["\047]/, "", $2); print $2; exit}' /etc/cachepilot/system.yaml)
+if [[ "$INTERNAL_IP" =~ ^[0-9.]+$ && "$INTERNAL_IP" != 127.* && "$INTERNAL_IP" != "0.0.0.0" ]]; then
+    sed "s/__INTERNAL_IP__/$INTERNAL_IP/" "$BASE_DIR/install/nginx/cachepilot-internal.conf" \
+        > /etc/nginx/sites-available/cachepilot-internal
+    ln -sf /etc/nginx/sites-available/cachepilot-internal /etc/nginx/sites-enabled/cachepilot-internal
 else
-    echo "Test the setup:"
-    echo "  curl http://$SERVER_NAME/api/v1/health"
-    echo "  Visit: http://$SERVER_NAME/"
-    echo ""
+    rm -f /etc/nginx/sites-enabled/cachepilot-internal
 fi
+
+LE_DIR="/etc/letsencrypt/live/$SERVER_NAME"
+
+if [[ ! "$ENABLE_SSL" =~ ^[Yy]$ ]]; then
+    write_site
+    activate_site
+elif [ -f "$LE_DIR/fullchain.pem" ]; then
+    echo "Using the existing Let's Encrypt certificate of $SERVER_NAME"
+    write_site "$LE_DIR/fullchain.pem" "$LE_DIR/privkey.pem"
+    activate_site
+else
+    read -p "Email for Let's Encrypt (or Enter for a self-signed certificate): " LE_EMAIL
+    
+    if [ -z "$LE_EMAIL" ]; then
+        self_signed_site
+    else
+        if ! command -v certbot &> /dev/null; then
+            wait_for_apt_lock || exit 1
+            apt-get update -qq && apt-get install -y certbot
+        fi
+        
+        # Let's Encrypt checks the domain over HTTP
+        write_site
+        activate_site
+        if certbot certonly --webroot -w /var/www/html -d "$SERVER_NAME" --non-interactive --agree-tos \
+            --email "$LE_EMAIL" --deploy-hook "systemctl reload nginx"; then
+            write_site "$LE_DIR/fullchain.pem" "$LE_DIR/privkey.pem"
+            activate_site
+        else
+            echo -e "${YELLOW}⚠${NC} Let's Encrypt did not issue a certificate, see the message above"
+            self_signed_site
+        fi
+    fi
+fi
+
+SCHEME=http
+[[ ! "$ENABLE_SSL" =~ ^[Yy]$ ]] || SCHEME=https
+echo -e "${GREEN}✓${NC} nginx configured: $SCHEME://$SERVER_NAME/"

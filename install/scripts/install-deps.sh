@@ -124,14 +124,17 @@ if ! command -v docker &> /dev/null; then
     PACKAGES_TO_INSTALL+=(docker.io)
 fi
 
-if ! command -v docker &> /dev/null || ! docker compose version &> /dev/null 2>&1; then
+if ! command -v docker-compose &> /dev/null && ! docker compose version &> /dev/null; then
+    # Ubuntu calls its package docker-compose-v2, the Docker repository docker-compose-plugin
     if [ "$ID" = "debian" ]; then
-        echo -e "${YELLOW}Installing docker-compose (standalone)...${NC}"
-        PACKAGES_TO_INSTALL+=(docker-compose)
+        COMPOSE_PACKAGE=docker-compose
+    elif apt-cache show docker-compose-v2 &> /dev/null; then
+        COMPOSE_PACKAGE=docker-compose-v2
     else
-        echo -e "${YELLOW}Installing docker-compose-plugin...${NC}"
-        PACKAGES_TO_INSTALL+=(docker-compose-plugin)
+        COMPOSE_PACKAGE=docker-compose-plugin
     fi
+    echo -e "${YELLOW}Installing ${COMPOSE_PACKAGE}...${NC}"
+    PACKAGES_TO_INSTALL+=("$COMPOSE_PACKAGE")
 fi
 
 if ! command -v python3 &> /dev/null; then
@@ -196,6 +199,12 @@ else
     echo -e "${GREEN}✓${NC} All required packages already installed"
 fi
 
+# CachePilot calls "docker-compose". The plugin only brings "docker compose".
+if ! command -v docker-compose &> /dev/null; then
+    printf '#!/bin/sh\nexec docker compose "$@"\n' > /usr/local/bin/docker-compose
+    chmod 755 /usr/local/bin/docker-compose
+fi
+
 echo ""
 echo "Checking Docker service..."
 if systemctl is-active --quiet docker; then
@@ -211,23 +220,6 @@ else
         echo -e "${RED}✗${NC} Failed to start Docker"
         exit 1
     fi
-fi
-
-echo ""
-echo -e "${BLUE}Optional Dependencies:${NC}"
-echo "Node.js and npm are required for:"
-echo "  - Building and running the React frontend"
-echo "  - Frontend development"
-echo ""
-echo "If you plan to use the web interface, install them now."
-echo "You can also install them later if needed."
-echo ""
-read -p "Install Node.js and npm? (y/N): " INSTALL_OPTIONAL
-INSTALL_OPTIONAL=${INSTALL_OPTIONAL:-N}
-
-if [[ "$INSTALL_OPTIONAL" =~ ^[Yy]$ ]]; then
-    bash "$(dirname "${BASH_SOURCE[0]}")/install-node.sh" || \
-        echo -e "${YELLOW}⚠${NC} Node.js was not installed. Install version 24 from https://nodejs.org and run the installer again."
 fi
 
 echo ""

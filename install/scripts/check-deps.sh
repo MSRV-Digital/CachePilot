@@ -39,17 +39,7 @@ check_command() {
 # Check required dependencies
 echo "Required Dependencies:"
 check_command "docker" "true" "20.10"
-# Check docker compose (plugin or standalone)
-if docker compose version &> /dev/null 2>&1; then
-    version=$(docker compose version 2>/dev/null | head -n 1 || echo "unknown")
-    echo -e "${GREEN}✓${NC} docker compose found: $version"
-elif command -v docker-compose &> /dev/null; then
-    version=$(docker-compose version 2>/dev/null | head -n 1 || echo "unknown")
-    echo -e "${GREEN}✓${NC} docker-compose found: $version"
-else
-    echo -e "${RED}✗${NC} docker compose not found (required)"
-    MISSING_DEPS+=("docker-compose")
-fi
+check_command "docker-compose" "true" ""
 check_command "python3" "true" "3.9"
 check_command "pip3" "true" ""
 check_command "openssl" "true" "1.1"
