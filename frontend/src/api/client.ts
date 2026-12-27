@@ -21,6 +21,9 @@ import type {
   Stats,
   Alert,
   BackupRequest,
+  Backup,
+  HandoverInfo,
+  RedisInsightResponse,
 } from './types';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
@@ -31,7 +34,15 @@ const readError = (data: unknown): string | undefined => {
   const detail = Array.isArray(body?.detail)
     ? body?.detail.map((item) => item.msg.replace(/^Value error, /, '')).join('; ')
     : body?.detail;
-  return detail || body?.error || body?.message;
+  // CLI messages carry log prefixes such as "[ERROR] [common] ".
+  return (detail || body?.error || body?.message)?.replace(/^\[[A-Z]+\]\s*(\[[\w-]+\]\s*)?/gm, '').trim();
+};
+
+// Read endpoints answer 200 with success: false when they fail.
+const requireSuccess = (body: ApiResponse<unknown>) => {
+  if (!body.success) {
+    throw new Error(readError(body) || 'Request failed');
+  }
 };
 
 // Custom event for auth errors
@@ -142,9 +153,9 @@ export class ApiClient {
     return response.data.data?.new_password || '';
   }
 
-  async getHandoverInfo(name: string): Promise<any> {
-    const response = await this.client.get<ApiResponse<any>>(`/tenants/${name}/handover`);
-    return response.data.data;
+  async getHandoverInfo(name: string): Promise<HandoverInfo> {
+    const response = await this.client.get<ApiResponse<HandoverInfo>>(`/tenants/${name}/handover`);
+    return response.data.data!;
   }
 
   async regenerateHandover(name: string): Promise<void> {
@@ -158,22 +169,19 @@ export class ApiClient {
   }
 
   // RedisInsight operations
-  async enableRedisInsight(name: string): Promise<any> {
-    const response = await this.client.post<ApiResponse<any>>(
-      `/tenants/${name}/redisinsight/enable`
-    );
-    return response.data.data;
+  async enableRedisInsight(name: string): Promise<void> {
+    await this.client.post<ApiResponse<void>>(`/tenants/${name}/redisinsight/enable`);
   }
 
   async disableRedisInsight(name: string): Promise<void> {
     await this.client.delete<ApiResponse<void>>(`/tenants/${name}/redisinsight`);
   }
 
-  async getRedisInsightStatus(name: string): Promise<any> {
-    const response = await this.client.get<ApiResponse<any>>(
+  async getRedisInsightStatus(name: string): Promise<RedisInsightResponse> {
+    const response = await this.client.get<ApiResponse<RedisInsightResponse>>(
       `/tenants/${name}/redisinsight`
     );
-    return response.data.data;
+    return response.data.data!;
   }
 
   // Monitoring operations
@@ -201,6 +209,7 @@ export class ApiClient {
     const response = await this.client.get<ApiResponse<{ alerts: Alert[] }>>('/monitoring/alerts', {
       params,
     });
+    requireSuccess(response.data);
     return response.data.data?.alerts || [];
   }
 
@@ -221,10 +230,11 @@ export class ApiClient {
     await this.client.post<ApiResponse<void>>('/system/backup', data);
   }
 
-  async listBackups(tenantName: string): Promise<any[]> {
-    const response = await this.client.get<ApiResponse<{ tenant: string; backups: any[] }>>(
+  async listBackups(tenantName: string): Promise<Backup[]> {
+    const response = await this.client.get<ApiResponse<{ tenant: string; backups: Backup[] }>>(
       `/system/backups/${tenantName}`
     );
+    requireSuccess(response.data);
     return response.data.data?.backups || [];
   }
 
@@ -267,7 +277,11 @@ export class ApiClient {
     const response = await axios.get(`${API_BASE_URL}/v1/tenants`, {
       headers: this.client.defaults.headers.common,
       validateStatus: () => true,
+      timeout: 15000,
     });
+    if (response.status !== 200 && response.status !== 401) {
+      throw new Error(`The API server answered with error ${response.status}. Your key was not checked. Try again in a moment.`);
+    }
     return response.status === 200;
   }
 }

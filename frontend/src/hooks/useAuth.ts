@@ -35,7 +35,7 @@ export const useAuth = (): UseAuthReturn => {
   };
 
   const logout = () => {
-    // Clear localStorage
+    // The keyed event from removeItem is what logs out other open tabs.
     localStorage.removeItem(API_KEY_STORAGE_KEY);
     localStorage.clear();
     

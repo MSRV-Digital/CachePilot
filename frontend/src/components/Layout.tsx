@@ -12,104 +12,61 @@
  */
 
 import React from 'react';
-import { Link, useLocation } from 'react-router-dom';
-import { Terminal, Github, LogOut } from 'lucide-react';
+import { Link, NavLink } from 'react-router-dom';
+import { Terminal, LogOut } from 'lucide-react';
 
 interface LayoutProps {
   children: React.ReactNode;
   onLogout: () => void;
 }
 
-const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => {
-  const location = useLocation();
+const PAGES = [
+  { to: '/', label: 'Dashboard' },
+  { to: '/tenants', label: 'Tenants' },
+  { to: '/health', label: 'Health' },
+];
 
-  const isActive = (path: string) => {
-    return location.pathname === path;
-  };
+const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => (
+  <div className="min-h-screen flex flex-col">
+    <a href="#content" className="sr-only focus:not-sr-only focus:absolute focus:m-2 focus:z-50 btn">
+      Skip to content
+    </a>
+    <header className="border-b bg-white sticky top-0 z-10">
+      <div className="max-w-6xl mx-auto px-4 flex flex-wrap items-center gap-x-8 justify-between sm:justify-start">
+        <Link to="/" className="flex items-center gap-2 py-3 font-semibold">
+          <Terminal aria-hidden className="w-5 h-5" />
+          CachePilot
+        </Link>
+        <nav aria-label="Main" className="order-last sm:order-none w-full sm:w-auto flex gap-6 text-sm">
+          {PAGES.map((page) => (
+            <NavLink
+              key={page.to}
+              to={page.to}
+              end={page.to === '/'}
+              className={({ isActive }) =>
+                `py-3 border-b-2 ${isActive ? 'border-gray-900 font-medium' : 'border-transparent text-gray-600 hover:text-gray-900'}`
+              }
+            >
+              {page.label}
+            </NavLink>
+          ))}
+        </nav>
+        <button onClick={onLogout} className="sm:ml-auto flex items-center gap-2 py-3 text-sm text-gray-600 hover:text-gray-900">
+          <LogOut aria-hidden className="w-4 h-4" />
+          Logout
+        </button>
+      </div>
+    </header>
 
-  return (
-    <div className="min-h-screen flex flex-col">
-      {/* Header */}
-      <header className="border-b-2 border-gray-900 bg-white">
-        <div className="max-w-7xl mx-auto px-4 py-4">
-          <div className="flex items-center justify-between">
-            <Link to="/" className="flex items-center space-x-3 hover:opacity-80 transition-opacity">
-              <Terminal className="w-6 h-6" />
-              <div>
-                <h1 className="text-xl font-semibold">CACHEPILOT MANAGER</h1>
-                <p className="text-xs text-gray-600">Multi-Tenant Redis Management System</p>
-              </div>
-            </Link>
+    <main id="content" className="flex-1 w-full max-w-6xl mx-auto px-4 py-8">{children}</main>
 
-            <nav className="flex items-center space-x-6">
-              <Link
-                to="/"
-                className={`text-sm hover:text-gray-600 transition-colors ${
-                  isActive('/') ? 'font-semibold' : ''
-                }`}
-              >
-                Dashboard
-              </Link>
-              <Link
-                to="/tenants"
-                className={`text-sm hover:text-gray-600 transition-colors ${
-                  isActive('/tenants') ? 'font-semibold' : ''
-                }`}
-              >
-                Tenants
-              </Link>
-              <Link
-                to="/health"
-                className={`text-sm hover:text-gray-600 transition-colors ${
-                  isActive('/health') ? 'font-semibold' : ''
-                }`}
-              >
-                Health
-              </Link>
-              <a
-                href="https://github.com/MSRV-Digital/CachePilot"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sm hover:text-gray-600 transition-colors flex items-center space-x-1"
-              >
-                <Github className="w-4 h-4" />
-                <span>GitHub</span>
-              </a>
-              <button
-                onClick={onLogout}
-                className="text-sm hover:text-gray-600 transition-colors flex items-center space-x-1"
-                title="Logout"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>Logout</span>
-              </button>
-            </nav>
-          </div>
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <main className="flex-1 bg-gray-50">
-        <div className="max-w-7xl mx-auto px-4 py-8">
-          {children}
-        </div>
-      </main>
-
-      {/* Footer */}
-      <footer className="border-t border-gray-300 bg-white">
-        <div className="max-w-7xl mx-auto px-4 py-4">
-          <div className="flex items-center justify-between text-xs text-gray-600">
-            <div>
-              CachePilot v2.1.2-Beta | Patrick Schlesinger, MSRV Digital
-            </div>
-            <div>
-              Professional Multi-Tenant Redis Management
-            </div>
-          </div>
-        </div>
-      </footer>
-    </div>
-  );
-};
+    <footer className="max-w-6xl w-full mx-auto px-4 py-6 text-xs text-gray-600">
+      CachePilot v2.1.2-Beta by MSRV Digital.{' '}
+      <a href="https://github.com/MSRV-Digital/CachePilot" target="_blank" rel="noopener noreferrer" className="underline">
+        GitHub
+      </a>
+    </footer>
+  </div>
+);
 
 export default Layout;

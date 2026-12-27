@@ -1,8 +1,7 @@
 """Drives the web interface in a real browser, against the real API.
 
 Every test fails on a browser console error, an uncaught script error, or an
-API answer of 500 or above, even when the page looks fine. Dialogs are accepted
-unless a test says otherwise.
+API answer of 500 or above, even when the page looks fine.
 """
 import re
 import uuid
@@ -25,12 +24,9 @@ class Ui:
         expect.set_options(timeout=TIMEOUT)
         self.problems = []
         self.expected_status = set()
-        self.dialogs = []
-        self.accept_dialogs = True
         self.page.on("pageerror", lambda e: self.problems.append(f"script error: {e}"))
         self.page.on("console", self._console)
         self.page.on("response", self._response)
-        self.page.on("dialog", self._dialog)
 
     def _console(self, message):
         if message.type != "error":
@@ -44,25 +40,23 @@ class Ui:
         if response.status >= 500 and response.status not in self.expected_status:
             self.problems.append(f"{response.status} on {response.url}")
 
-    def _dialog(self, dialog):
-        self.dialogs.append(dialog.message)
-        if self.accept_dialogs:
-            dialog.accept()
-        else:
-            dialog.dismiss()
-
     def login(self):
         self.page.goto(BASE)
         self.page.locator('input[type="password"]').fill(KEY)
         self.page.locator('input[type="password"]').press("Enter")
         expect(self.page.get_by_role("heading", name="Dashboard")).to_be_visible()
 
-    def open_tenant(self, name):
-        self.page.goto(f"{BASE}/tenants/{name}")
+    def open_tenant(self, name, tab="overview"):
+        self.page.goto(f"{BASE}/tenants/{name}?tab={tab}")
         expect(self.page.get_by_role("heading", name=name)).to_be_visible()
 
     def click(self, label):
         self.page.get_by_role("button", name=label, exact=True).first.click()
+
+    def answer(self, label):
+        """Presses a button in the confirmation dialog."""
+        self.page.get_by_role("dialog").get_by_role("button", name=label, exact=True).click()
+        expect(self.page.get_by_role("dialog")).to_have_count(0)
 
     def message(self, text, timeout=SLOW):
         expect(self.page.get_by_text(text).first).to_be_visible(timeout=timeout)
@@ -154,7 +148,7 @@ def test_every_page_opens_from_the_menu_and_by_direct_link(ui, tenant):
     expect(page.get_by_role("heading", name="Dashboard")).to_be_visible()
 
     page.goto(f"{BASE}/tenants/{name}")
-    page.get_by_text("Back to Tenants").or_(page.get_by_text("Back", exact=True)).first.click()
+    page.get_by_text("Back to Tenants").click()
     expect(page.get_by_role("heading", name="Tenants")).to_be_visible()
 
 
@@ -162,6 +156,7 @@ def test_unknown_tenant_shows_a_message_not_a_blank_page(ui):
     ui.login()
     ui.page.goto(f"{BASE}/tenants/does-not-exist")
     expect(ui.page.get_by_text("Back to Tenants")).to_be_visible()
+    expect(ui.page.get_by_role("alert")).to_contain_text("does-not-exist")
 
 
 def test_dashboard_and_health_show_real_numbers(ui, tenant):
@@ -176,7 +171,7 @@ def test_dashboard_and_health_show_real_numbers(ui, tenant):
     page.goto(f"{BASE}/health")
     expect(page.get_by_text("Overall Status")).to_be_visible()
     expect(page.get_by_text("Total Memory Used")).to_be_visible()
-    row = page.locator("tr", has_text="Total Memory Used")
+    row = page.locator("dl > div", has_text="Total Memory Used")
     expect(row).to_contain_text(re.compile(r"\d.*(KB|MB|GB)"))
     ui.click("Refresh")
     expect(page.get_by_text("Overall Status")).to_be_visible()
@@ -198,8 +193,8 @@ def test_create_tenant_with_the_form(ui, mode, persistence):
         ui.page.locator("#security_mode").select_option(mode)
         ui.page.locator("#persistence_mode").select_option(persistence)
         ui.click("Create Tenant")
-        expect(ui.page).to_have_url(f"{BASE}/tenants", timeout=SLOW)
-        expect(ui.page.get_by_role("link", name=name, exact=True)).to_be_visible()
+        expect(ui.page).to_have_url(f"{BASE}/tenants/{name}?tab=connection", timeout=SLOW)
+        expect(ui.page.get_by_role("heading", name=name)).to_be_visible()
         cfg = config(name)
         assert (cfg["SECURITY_MODE"], cfg["PERSISTENCE_MODE"]) == (mode, persistence)
     finally:
@@ -257,6 +252,10 @@ def test_stop_start_restart_buttons(ui, tenant):
     ui.status("running")
 
     ui.click("Stop")
+    ui.answer("Cancel")
+    assert health_of(name) == "healthy"
+    ui.click("Stop")
+    ui.answer("Stop tenant")
     ui.message("Tenant stopped successfully")
     ui.status("stopped")
     assert health_of(name) == ""
@@ -268,6 +267,7 @@ def test_stop_start_restart_buttons(ui, tenant):
     assert stored(name) == 500
 
     ui.click("Restart")
+    ui.answer("Restart tenant")
     ui.message("Tenant restarted successfully")
     wait_healthy(name)
     assert stored(name) == 500
@@ -286,47 +286,76 @@ def test_detail_page_shows_the_real_connection_values(ui, tenant):
     body = ui.page.locator("body")
     expect(body).to_contain_text(cfg["PORT_TLS"])
     expect(body).to_contain_text(cfg["PORT_PLAIN"])
-    expect(body).to_contain_text("Resource Usage")
-    expect(body).to_contain_text("Performance Statistics")
+    expect(body).to_contain_text("Memory")
+    expect(body).to_contain_text("Hit rate")
     expect(body).not_to_contain_text("NaN")
     expect(body).not_to_contain_text("undefined")
 
 
-@pytest.mark.parametrize("target,label", [("dual-mode", "Dual"), ("plain-only", "Plain")])
-def test_change_security_mode(ui, tenant, target, label):
+@pytest.mark.parametrize("target", ["dual-mode", "plain-only"])
+def test_change_security_mode(ui, tenant, target):
     name = tenant("tls-only")
     fill(name)
     ui.login()
-    ui.open_tenant(name)
+    ui.open_tenant(name, "settings")
     select = ui.page.locator("#change-security-mode")
 
-    ui.accept_dialogs = False
     select.select_option(target)
-    expect(select).to_have_value("tls-only")
+    ui.click("Change security")
+    ui.answer("Cancel")
     assert config(name)["SECURITY_MODE"] == "tls-only"
 
-    ui.accept_dialogs = True
-    select.select_option(target)
+    ui.click("Change security")
+    ui.answer("Change and restart")
     ui.message(f"Security mode changed to {target}")
     expect(select).to_have_value(target, timeout=SLOW)
     wait_healthy(name)
     assert config(name)["SECURITY_MODE"] == target
     assert stored(name) == 500
-    assert label
 
 
-def test_delete_needs_confirmation(ui, tenant):
+def test_change_memory_limits(ui, tenant):
+    name = tenant("plain-only")
+    fill(name)
+    ui.login()
+    ui.open_tenant(name, "settings")
+    ui.page.locator("#maxmemory_mb").fill("96")
+    expect(ui.page.locator("#docker_limit_mb")).to_have_value("192")
+    ui.click("Save limits")
+    ui.answer("Change and restart")
+    ui.message("Memory limits changed")
+    wait_healthy(name)
+    assert (config(name)["MAXMEMORY"], config(name)["DOCKER_LIMIT"]) == ("96", "192")
+    assert stored(name) == 500
+
+
+def test_create_new_password(ui, tenant):
+    name = tenant("plain-only")
+    old = config(name)["PASSWORD"]
+    ui.login()
+    ui.open_tenant(name, "settings")
+    ui.click("Create new password")
+    ui.answer("Create new password")
+    ui.message("Password changed")
+    new = config(name)["PASSWORD"]
+    assert new != old
+    expect(ui.page.get_by_text(new)).to_be_visible()
+
+
+def test_delete_needs_the_tenant_name(ui, tenant):
     name = tenant("plain-only")
     ui.login()
-    ui.open_tenant(name)
-
-    ui.accept_dialogs = False
-    ui.page.locator("button.btn-danger", has_text="Delete").first.click()
-    assert name in ui.dialogs[-1]
+    ui.open_tenant(name, "settings")
+    ui.click("Delete")
+    confirm = ui.page.get_by_role("dialog").get_by_role("button", name="Delete tenant")
+    ui.page.locator("#confirm-text").fill(name[:-1])
+    expect(confirm).to_be_disabled()
+    ui.answer("Cancel")
     assert (TENANTS / name).exists()
 
-    ui.accept_dialogs = True
-    ui.page.locator("button.btn-danger", has_text="Delete").first.click()
+    ui.click("Delete")
+    ui.page.locator("#confirm-text").fill(name)
+    confirm.click()
     expect(ui.page).to_have_url(f"{BASE}/tenants", timeout=SLOW)
     expect(ui.page.get_by_role("link", name=name, exact=True)).to_have_count(0)
     assert not (TENANTS / name).exists()
@@ -338,34 +367,32 @@ def test_backup_restore_and_delete_buttons(ui, tenant):
     name = tenant("plain-only")
     fill(name)
     ui.login()
-    ui.open_tenant(name)
+    ui.open_tenant(name, "backups")
     ui.click("Create Backup")
     ui.message("Backup created successfully")
-    row = ui.page.locator("tr, li, div.border").filter(has_text=f"{name}_").last
-    expect(row).to_be_visible()
+    rows = ui.page.locator("tbody tr")
+    expect(rows).to_have_count(1)
 
     rcli(name, "FLUSHALL")
+    ui.click("Restore")
+    ui.answer("Cancel")
     assert stored(name) == 0
 
-    ui.accept_dialogs = False
-    ui.page.get_by_text("Restore", exact=True).first.click()
-    assert stored(name) == 0
-
-    ui.accept_dialogs = True
-    ui.page.get_by_text("Restore", exact=True).first.click()
+    ui.click("Restore")
+    ui.answer("Restore backup")
     ui.message("Backup restored successfully")
     wait_healthy(name)
     assert stored(name) == 500
     ui.status("running")
 
-    ui.accept_dialogs = False
-    ui.page.locator("button", has_text=re.compile(r"^Delete$")).last.click()
+    ui.click("Delete")
+    ui.answer("Cancel")
     assert api("GET", f"/system/backups/{name}").json()["data"]["backups"]
 
-    ui.accept_dialogs = True
-    ui.page.locator("button", has_text=re.compile(r"^Delete$")).last.click()
+    ui.click("Delete")
+    ui.answer("Delete backup")
     ui.message("Backup deleted successfully")
-    expect(ui.page.get_by_text(f"{name}_")).to_have_count(0)
+    expect(rows).to_have_count(0)
     assert not api("GET", f"/system/backups/{name}").json()["data"]["backups"]
 
 
@@ -374,21 +401,22 @@ def test_backup_restore_and_delete_buttons(ui, tenant):
 def test_redisinsight_panel(ui, tenant):
     name = tenant("plain-only")
     ui.login()
-    ui.open_tenant(name)
+    ui.open_tenant(name, "insight")
     ui.click("Enable RedisInsight")
     ui.message("RedisInsight enabled successfully")
     expect(ui.page.get_by_text("Access RedisInsight")).to_be_visible(timeout=SLOW)
     wait_healthy(name)
 
     ui.page.reload()
-    expect(ui.page.get_by_text("Login Credentials")).to_be_visible()
     ui.status("running")
     password = config(name)["INSIGHT_PASS"]
+    expect(ui.page.get_by_role("button", name="Show login")).to_be_visible()
     expect(ui.page.get_by_text(password)).to_have_count(0)
-    ui.page.locator("h3", has_text="Login Credentials").locator("..").get_by_role("button").first.click()
+    ui.click("Show login")
     expect(ui.page.get_by_text(password)).to_be_visible()
 
     ui.click("Disable")
+    ui.answer("Disable RedisInsight")
     ui.message("RedisInsight disabled")
     expect(ui.page.get_by_role("button", name="Enable RedisInsight")).to_be_visible(timeout=SLOW)
     wait_healthy(name)
@@ -399,7 +427,7 @@ def test_handover_panel_shows_and_copies_real_credentials(ui, tenant, mode):
     name = tenant(mode)
     password = config(name)["PASSWORD"]
     ui.login()
-    ui.open_tenant(name)
+    ui.open_tenant(name, "connection")
     ui.page.get_by_role("button", name="Show Credentials").click()
     ui.page.get_by_role("button", name="Copy Credentials").click()
     ui.message("Credentials copied to clipboard", timeout=TIMEOUT)

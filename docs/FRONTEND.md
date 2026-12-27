@@ -29,7 +29,7 @@ The CachePilot frontend is a modern React application built with:
 
 ## Prerequisites
 
-- Node.js 18+ and npm 9+
+- Node.js 20.19+ or 22.12+ (Vite 7 does not support older versions)
 - Running CachePilot API
 - API key for authentication
 
@@ -41,12 +41,6 @@ cd /opt/cachepilot/frontend
 
 # Install dependencies
 npm install
-
-# Create environment file
-cp .env.example .env
-
-# Edit .env with your API key
-nano .env
 
 # Start development server
 npm run dev
@@ -64,51 +58,38 @@ frontend/
 ├── vite.config.ts        # Vite build configuration
 ├── tailwind.config.js    # Tailwind CSS configuration
 ├── .env.example          # Environment variables template
-├── public/               # Static assets
-│   ├── index.html
-│   └── favicon.ico
-└── src/                  # Source code
-    ├── main.tsx          # Application entry point
-    ├── App.tsx           # Main app component
-    ├── api/              # API client
-    │   └── client.ts
-    ├── components/       # React components
-    │   ├── Dashboard.tsx
-    │   ├── TenantList.tsx
-    │   ├── TenantDetail.tsx
-    │   ├── CreateTenant.tsx
-    │   ├── Monitoring.tsx
-    │   ├── Alerts.tsx
-    │   └── Settings.tsx
-    ├── hooks/            # Custom React hooks
-    │   ├── useApi.ts
-    │   └── useAuth.ts
-    └── styles/           # Stylesheets
-        └── main.css
+├── public/favicon.svg
+└── src/
+    ├── main.tsx          # Entry point, React Query and feedback provider
+    ├── App.tsx           # Login, session handling, routes
+    ├── index.css         # Shared classes: btn, input, card, table
+    ├── api/              # API client and types
+    ├── hooks/            # React Query hooks
+    ├── utils/format.ts   # Formatting, ports and status colors
+    └── components/
+        ├── ui.tsx            # Messages, confirmation dialog, badges, copy fields
+        ├── Layout.tsx
+        ├── Dashboard.tsx
+        ├── TenantList.tsx
+        ├── TenantTable.tsx   # Shared by dashboard and list
+        ├── AlertList.tsx     # Open alerts, repeats grouped
+        ├── Health.tsx
+        ├── CreateTenant.tsx
+        ├── MemoryFields.tsx  # Shared by create form and settings
+        ├── TenantDetail.tsx  # Header, actions and tabs
+        └── tenant/           # One file per tab
 ```
+
+Use `useFeedback()` from `ui.tsx` for messages (`notify`) and for every action
+that destroys data or interrupts clients (`confirm`). Do not use `window.confirm`.
 
 ## Development
 
 ### Environment Configuration
 
-Create `.env` file:
-
-```env
-# API Configuration
-# For development (direct API access):
-VITE_API_BASE_URL=http://localhost:8000
-
-# For production (nginx reverse proxy):
-# VITE_API_BASE_URL=/api
-
-VITE_API_KEY=your-api-key-here
-
-# App Configuration
-VITE_APP_TITLE=CachePilot
-VITE_REFRESH_INTERVAL=30
-```
-
-**Note:** When using nginx reverse proxy (recommended for production), set `VITE_API_BASE_URL=/api` to use relative paths. For development or direct API access, use `http://localhost:8000`.
+No `.env` file is needed. `VITE_API_BASE_URL` is the only variable the code reads.
+It defaults to `/api`, and must include `/api` if you set it. The API key is entered
+on the login page and never belongs in a build.
 
 ### Available Scripts
 
@@ -123,62 +104,26 @@ npm run build
 npm run preview
 
 # Type checking
-npm run type-check
-
-# Linting
-npm run lint
-
-# Format code
-npm run format
+npx tsc --noEmit
 ```
 
 ### Development Server
 
-The development server runs at `http://localhost:5173` by default with:
-- Hot module replacement
-- Fast refresh
-- TypeScript type checking
-- ESLint integration
+The development server runs at `http://localhost:3000` and forwards `/api` to
+`http://localhost:8000`. On a server with live tenants it therefore acts on live tenants.
 
 ### API Integration
 
-The frontend communicates with the CachePilot API using the API client:
-
-```typescript
-// src/api/client.ts
-import axios from 'axios';
-
-// Use relative path when behind nginx reverse proxy, or absolute URL for direct access
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
-const API_KEY = import.meta.env.VITE_API_KEY;
-
-const apiClient = axios.create({
-  baseURL: API_BASE_URL,
-  headers: {
-    'X-API-Key': API_KEY,
-    'Content-Type': 'application/json',
-  },
-});
-
-export const fetchTenants = async () => {
-  const response = await apiClient.get('/api/v1/tenants');
-  return response.data;
-};
-
-export const createTenant = async (data: TenantCreate) => {
-  const response = await apiClient.post('/api/v1/tenants', data);
-  return response.data;
-};
-```
-
-**Note:** When deployed behind nginx (production), API calls use relative paths (`/api/v1/...`). For development with direct API access, use `http://localhost:8000` as base URL.
+`src/api/client.ts` adds the API key, turns API errors into readable messages and
+ends the session on a 401. Components call it through the hooks in `src/hooks/`.
 
 ## Production Build
 
 ### Building
 
 ```bash
-# Build optimized production bundle
+# Build optimized production bundle.
+# nginx serves dist/ directly, so on a server this goes live at once.
 npm run build
 
 # Output in dist/ directory
@@ -193,7 +138,7 @@ dist/
 ├── assets/             # Bundled assets
 │   ├── index-[hash].js   # JavaScript bundle
 │   └── index-[hash].css  # CSS bundle
-└── favicon.ico         # Application icon
+└── favicon.svg         # Application icon
 ```
 
 ### Deployment with Nginx
@@ -266,179 +211,10 @@ sudo certbot --nginx -d redis-manager.example.com
 # Auto-renewal is configured automatically
 ```
 
-## Component Development
-
-### Creating Components
-
-Example component structure:
-
-```typescript
-// src/components/ExampleComponent.tsx
-import React, { useState, useEffect } from 'react';
-import { useApi } from '../hooks/useApi';
-
-interface ExampleProps {
-  tenantName: string;
-  onUpdate?: () => void;
-}
-
-export const ExampleComponent: React.FC<ExampleProps> = ({ 
-  tenantName, 
-  onUpdate 
-}) => {
-  const [data, setData] = useState(null);
-  const { loading, error, refetch } = useApi();
-
-  useEffect(() => {
-    loadData();
-  }, [tenantName]);
-
-  const loadData = async () => {
-    // Implementation
-  };
-
-  if (loading) return <div>Loading...</div>;
-  if (error) return <div>Error: {error.message}</div>;
-
-  return (
-    <div className="p-4 bg-white rounded-lg shadow">
-      {/* Component content */}
-    </div>
-  );
-};
-```
-
-### Custom Hooks
-
-```typescript
-// src/hooks/useApi.ts
-import { useState, useCallback } from 'react';
-
-export function useApi<T>() {
-  const [data, setData] = useState<T | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
-
-  const execute = useCallback(async (apiCall: () => Promise<T>) => {
-    setLoading(true);
-    setError(null);
-    
-    try {
-      const result = await apiCall();
-      setData(result);
-      return result;
-    } catch (err) {
-      setError(err as Error);
-      throw err;
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  return { data, loading, error, execute };
-}
-```
-
-## Styling
-
-### Tailwind CSS
-
-The project uses Tailwind CSS for styling:
-
-```typescript
-// Example with Tailwind classes
-<div className="flex items-center justify-between p-4 bg-gray-100 rounded-lg">
-  <h2 className="text-xl font-bold text-gray-900">Title</h2>
-  <button className="px-4 py-2 text-white bg-blue-600 rounded hover:bg-blue-700">
-    Action
-  </button>
-</div>
-```
-
-### Custom Styles
-
-Global styles in `src/styles/main.css`:
-
-```css
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-@layer components {
-  .btn-primary {
-    @apply px-4 py-2 text-white bg-blue-600 rounded hover:bg-blue-700 transition;
-  }
-  
-  .card {
-    @apply p-6 bg-white rounded-lg shadow-md;
-  }
-}
-```
-
 ## Testing
 
-### Setup Testing
-
-```bash
-# Install testing libraries
-npm install --save-dev @testing-library/react @testing-library/jest-dom vitest
-```
-
-### Component Tests
-
-```typescript
-// src/components/__tests__/TenantList.test.tsx
-import { render, screen } from '@testing-library/react';
-import { TenantList } from '../TenantList';
-
-describe('TenantList', () => {
-  it('renders tenant list', () => {
-    render(<TenantList />);
-    expect(screen.getByText('Tenants')).toBeInTheDocument();
-  });
-});
-```
-
-## Performance Optimization
-
-### Code Splitting
-
-```typescript
-// Lazy load components
-import { lazy, Suspense } from 'react';
-
-const Dashboard = lazy(() => import('./components/Dashboard'));
-const TenantDetail = lazy(() => import('./components/TenantDetail'));
-
-function App() {
-  return (
-    <Suspense fallback={<div>Loading...</div>}>
-      <Dashboard />
-    </Suspense>
-  );
-}
-```
-
-### Memoization
-
-```typescript
-import { memo, useMemo, useCallback } from 'react';
-
-// Memoize component
-export const TenantCard = memo(({ tenant }) => {
-  return <div>{tenant.name}</div>;
-});
-
-// Memoize expensive computation
-const sortedTenants = useMemo(() => {
-  return tenants.sort((a, b) => a.name.localeCompare(b.name));
-}, [tenants]);
-
-// Memoize callback
-const handleClick = useCallback(() => {
-  console.log('Clicked');
-}, []);
-```
+- `tests/e2e/test_ui.py` drives every page in a real browser inside a sandbox with its own Docker daemon. Run it with `tests/e2e/run.sh`.
+- `tests/e2e/live_smoke.py` only reads, so it is safe on production.
 
 ## Troubleshooting
 
@@ -446,72 +222,27 @@ const handleClick = useCallback(() => {
 
 **Issue: "Cannot connect to API"**
 - Check API is running: `systemctl status cachepilot-api`
-- Verify API_BASE_URL in `.env` (use `/api` for nginx proxy, `http://localhost:8000` for direct)
 - Check CORS settings in `/etc/cachepilot/api.yaml`
 - Test API directly: `curl http://localhost:8000/api/v1/health`
 - Check nginx is running: `systemctl status nginx`
 - Check nginx config: `nginx -t`
 
 **Issue: "Invalid API key"**
-- Verify API key in `.env` matches `/etc/cachepilot/api-keys.json`
+- Check that the key is listed: `cachepilot api key list`
 - Check API key format (should be 64 character hex string)
 - Generate new key if needed: `cachepilot api key generate <name>`
 
 **Issue: "Build fails"**
 - Clear node_modules: `rm -rf node_modules && npm install`
-- Check Node.js version: `node --version` (should be 18+)
+- Check Node.js version: `node --version` (20.19+ or 22.12+)
 - Review build errors in terminal output
-- Check TypeScript errors: `npm run type-check`
+- Check TypeScript errors: `npx tsc --noEmit`
 
 **Issue: "White screen after deployment"**
 - Check browser console for errors
 - Verify nginx configuration
 - Check file permissions in `dist/` directory
 - Ensure API proxy is working
-
-### Debugging
-
-Enable debug mode:
-
-```env
-# .env
-VITE_DEBUG=true
-VITE_LOG_LEVEL=debug
-```
-
-View logs in browser console (F12).
-
-## Best Practices
-
-### 1. Code Organization
-- Keep components small and focused
-- Use custom hooks for reusable logic
-- Separate API calls into api client
-- Use TypeScript for type safety
-
-### 2. State Management
-- Use local state for component-specific data
-- Use React Query for server state
-- Consider Context API for global state
-- Avoid prop drilling with composition
-
-### 3. Performance
-- Lazy load routes and heavy components
-- Memoize expensive computations
-- Use React.memo for pure components
-- Optimize re-renders
-
-### 4. Security
-- Never commit `.env` files
-- Validate user input
-- Sanitize HTML content
-- Use HTTPS in production
-
-### 5. Accessibility
-- Use semantic HTML
-- Add ARIA labels
-- Ensure keyboard navigation
-- Test with screen readers
 
 ## Resources
 

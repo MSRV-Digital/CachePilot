@@ -20,15 +20,15 @@ export default {
           800: '#262626',
           900: '#171717',
         },
-        // Status colors - only exception to monochrome
+        // Status colors - only exception to monochrome. Dark enough to read as text.
         status: {
-          running: '#22C55E',
-          stopped: '#EF4444',
-          warning: '#EAB308',
+          running: '#15803D',
+          stopped: '#B91C1C',
+          warning: '#A16207',
         },
       },
       fontFamily: {
-        mono: ['"IBM Plex Mono"', 'Consolas', 'Monaco', 'Courier New', 'monospace'],
+        mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
       },
     },
   },

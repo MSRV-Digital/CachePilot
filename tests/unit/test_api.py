@@ -171,3 +171,24 @@ def test_resolve_alert_rewrites_the_file_whole(tmp_path, monkeypatch):
     saved = json.loads((alerts / "history.json").read_text())
     assert saved[0]["resolved"] is True and "resolved" not in saved[1]
     assert not (alerts / "history.json.tmp").exists()
+
+
+def test_list_shows_the_open_port_and_sorts_by_name(monkeypatch, tmp_path):
+    for name, mode in (("shop", "plain-only"), ("blog", "tls-only")):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "config.env").write_text(
+            f"SECURITY_MODE={mode}\nPORT_TLS=7300\nPORT_PLAIN=7600\n")
+    monkeypatch.setattr(tenant_module.tenant_service, "settings",
+                        SimpleNamespace(tenants_dir=str(tmp_path)))
+    tenants = tenant_module.tenant_service.list_tenants()["data"]["tenants"]
+    assert [(t["tenant"], t["port"]) for t in tenants] == [("blog", "7300"), ("shop", "7600")]
+
+
+def test_cgroup_memory_leaves_out_file_cache(monkeypatch, tmp_path):
+    group = tmp_path / "docker" / "abc"
+    group.mkdir(parents=True)
+    (group / "memory.current").write_text("100\n")
+    (group / "memory.stat").write_text("anon 60\ninactive_file 30\n")
+    monkeypatch.setattr(monitoring_module, "CGROUP_ROOT", tmp_path)
+    assert monitoring_module.cgroup_memory("abc") == 70
+    assert monitoring_module.cgroup_memory("gone") is None

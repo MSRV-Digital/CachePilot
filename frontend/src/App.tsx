@@ -12,6 +12,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { getApiClient, AUTH_ERROR_EVENT, ApiClient } from './api/client';
 import { useAuth } from './hooks/useAuth';
@@ -27,7 +28,6 @@ const Login: React.FC<{ onLogin: (key: string) => void; authError?: string }> = 
   const [apiKey, setApiKey] = useState('');
   const [error, setError] = useState('');
   const [isValidating, setIsValidating] = useState(false);
-  const [showAuthError, setShowAuthError] = useState(!!authError);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,59 +59,38 @@ const Login: React.FC<{ onLogin: (key: string) => void; authError?: string }> = 
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50">
-      {showAuthError && authError && (
-        <div className="fixed top-0 left-0 right-0 bg-red-600 text-white px-4 py-3 flex items-center justify-between z-50">
-          <p className="font-semibold">{authError}</p>
-          <button
-            onClick={() => setShowAuthError(false)}
-            className="text-white hover:text-gray-200 font-bold text-xl ml-4"
-            aria-label="Close"
-          >
-            ×
-          </button>
-        </div>
-      )}
-      <div className="card max-w-md w-full">
-        <h1 className="text-2xl font-semibold mb-2">CachePilot</h1>
-        <p className="text-sm text-gray-600 mb-6">Enter your API key to continue</p>
-        
+    <main className="min-h-screen flex items-center justify-center p-4">
+      <div className="card max-w-md w-full sm:p-8">
+        <h1 className="text-2xl font-semibold">CachePilot</h1>
+        <p className="text-sm text-gray-600 mt-1 mb-6">Sign in with your API key.</p>
+
+        {authError && !error && (
+          <p role="alert" className="mb-4 rounded-md bg-red-50 p-3 text-sm text-status-stopped">{authError}</p>
+        )}
+
         <form onSubmit={handleSubmit}>
-          <div className="mb-4">
-            <label htmlFor="apiKey" className="block text-sm font-medium mb-2">
-              API Key
-            </label>
-            <input
-              id="apiKey"
-              type="password"
-              className="input"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder="Enter your API key"
-              autoFocus
-            />
-            {error && <p className="text-status-stopped text-xs mt-1">{error}</p>}
-          </div>
-          
-          <button 
-            type="submit" 
-            className="btn-primary w-full"
-            disabled={isValidating}
-          >
-            {isValidating ? 'Validating...' : 'Login'}
+          <label htmlFor="apiKey" className="label">API key</label>
+          <input
+            id="apiKey"
+            type="password"
+            className="input"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            aria-invalid={!!error}
+            aria-describedby={error ? 'apiKey-error' : undefined}
+            autoComplete="current-password"
+            autoFocus
+          />
+          {error && <p id="apiKey-error" role="alert" className="field-error">{error}</p>}
+          <button type="submit" className="btn-primary w-full mt-4" disabled={isValidating}>
+            {isValidating ? 'Checking key...' : 'Sign in'}
           </button>
         </form>
 
-        <div className="mt-6 pt-6 border-t border-gray-200">
-          <p className="text-xs text-gray-600">
-            Generate an API key using:
-          </p>
-          <code className="block mt-2 p-2 bg-gray-100 text-xs border border-gray-200">
-            cachepilot api key generate frontend
-          </code>
-        </div>
+        <p className="text-xs text-gray-600 mt-6">No key yet? Create one on the server:</p>
+        <code className="block mt-2 rounded-md bg-gray-100 p-2 text-xs">cachepilot api key generate frontend</code>
       </div>
-    </div>
+    </main>
   );
 };
 
@@ -119,6 +98,7 @@ const AUTH_ERROR_STORAGE_KEY = 'cachepilot-auth-error';
 
 const App: React.FC = () => {
   const { apiKey, setApiKey, isAuthenticated, logout } = useAuth();
+  const queryClient = useQueryClient();
   const [authError, setAuthError] = useState(false);
   const [authErrorMessage, setAuthErrorMessage] = useState(() => {
     // Check for stored auth error on mount
@@ -133,13 +113,11 @@ const App: React.FC = () => {
       const message = customEvent.detail.message || 'Authentication failed. Please log in again.';
       console.warn('Authentication error:', message);
       
-      // Store error message in sessionStorage so it persists across state updates
+      // Logout clears sessionStorage, so store the message after it.
+      logout();
       sessionStorage.setItem(AUTH_ERROR_STORAGE_KEY, message);
       setAuthErrorMessage(message);
       setAuthError(true);
-      
-      // Clear auth state and logout
-      logout();
     };
 
     window.addEventListener(AUTH_ERROR_EVENT, handleAuthError);
@@ -165,9 +143,11 @@ const App: React.FC = () => {
         logout();
       }
     } else {
+      // The next key must not see data loaded with this one.
+      queryClient.clear();
       setIsInitialized(false);
     }
-  }, [apiKey, logout]);
+  }, [apiKey, logout, queryClient]);
 
   const handleLogin = (key: string) => {
     // Clear any stored auth errors on successful login

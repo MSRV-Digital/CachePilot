@@ -13,7 +13,7 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { getApiClient } from '../api/client';
-import type { HealthStatus, Stats, Alert } from '../api/types';
+import type { HealthStatus, Stats, Alert, Backup } from '../api/types';
 
 export const useMonitoring = () => {
   // Fetch health status
@@ -119,22 +119,28 @@ export const useAlerts = (params?: {
 export const useResolveAlert = () => {
   const queryClient = useQueryClient();
 
-  return useMutation<void, Error, string>({
-    mutationFn: (alertId: string) => getApiClient().resolveAlert(alertId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['alerts'] });
+  return useMutation<void, Error, string[]>({
+    mutationFn: async (alertIds) => {
+      for (const id of alertIds) {
+        await getApiClient().resolveAlert(id);
+      }
     },
+    // Also after a failure: some of the alerts may already be resolved.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['alerts'] }),
   });
 };
 
 export const useCreateBackup = () => {
+  const queryClient = useQueryClient();
+
   return useMutation<void, Error, string>({
     mutationFn: (tenant: string) => getApiClient().createBackup({ tenant }),
+    onSuccess: (_, tenant) => queryClient.invalidateQueries({ queryKey: ['backups', tenant] }),
   });
 };
 
 export const useListBackups = (tenantName: string) => {
-  return useQuery<any[], Error>({
+  return useQuery<Backup[], Error>({
     queryKey: ['backups', tenantName],
     queryFn: () => getApiClient().listBackups(tenantName),
     enabled: !!tenantName,
@@ -160,6 +166,7 @@ export const useRestoreBackup = () => {
     mutationFn: ({ tenant, backupFile }) => getApiClient().restoreBackup(tenant, backupFile),
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['tenant', variables.tenant] });
+      queryClient.invalidateQueries({ queryKey: ['redisinsight-status', variables.tenant] });
       queryClient.invalidateQueries({ queryKey: ['tenants'] });
     },
   });

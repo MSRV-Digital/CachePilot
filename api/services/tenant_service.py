@@ -120,7 +120,7 @@ class TenantService:
         
         tenant_data = {
             "tenant": name,
-            "port": port_tls or port_plain,
+            "port": port_plain if security_mode == 'plain-only' else port_tls,
             "security_mode": security_mode,
             "persistence_mode": persistence_mode,
             "port_tls": port_tls,
@@ -167,7 +167,7 @@ class TenantService:
         except:
             running_containers = set()
         
-        for tenant_dir in tenants_dir.iterdir():
+        for tenant_dir in sorted(tenants_dir.iterdir()):
             if not tenant_dir.is_dir():
                 continue
                 
@@ -185,7 +185,9 @@ class TenantService:
                         config[key] = value
             
             tenant_name = tenant_dir.name
-            port = config.get('PORT_TLS', config.get('PORT', ''))
+            security_mode = config.get('SECURITY_MODE', 'tls-only')
+            # A plain-only tenant can keep a reserved TLS port that is not open.
+            port = config.get('PORT_PLAIN', '') if security_mode == 'plain-only' else config.get('PORT_TLS', config.get('PORT', ''))
             
             # Check if container is running
             status = "running" if f"redis-{tenant_name}" in running_containers else "stopped"
@@ -194,7 +196,7 @@ class TenantService:
                 "tenant": tenant_name,
                 "port": port,
                 "status": status,
-                "security_mode": config.get('SECURITY_MODE', 'tls-only'),
+                "security_mode": security_mode,
                 "port_tls": config.get('PORT_TLS', ''),
                 "port_plain": config.get('PORT_PLAIN', '')
             })

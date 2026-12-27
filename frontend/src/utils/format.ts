@@ -11,6 +11,8 @@
  * Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
  */
 
+import type { SecurityMode, Tenant } from '../api/types';
+
 export const formatBytes = (bytes: number): string => {
   if (bytes === 0) return '0 B';
   if (!bytes) return 'N/A';
@@ -63,6 +65,7 @@ export const getStatusColor = (status: string): string => {
     case 'healthy':
       return 'text-status-running';
     case 'stopped':
+    case 'critical':
     case 'unhealthy':
       return 'text-status-stopped';
     case 'warning':
@@ -73,21 +76,41 @@ export const getStatusColor = (status: string): string => {
   }
 };
 
-// Get status background color class for Tailwind
-export const getStatusBg = (status: string): string => {
-  switch (status.toLowerCase()) {
-    case 'running':
-    case 'healthy':
-      return 'bg-status-running';
-    case 'stopped':
-    case 'unhealthy':
-      return 'bg-status-stopped';
-    case 'warning':
-    case 'degraded':
-      return 'bg-status-warning';
+// Tinted background and text for status badges
+export const getStatusTint = (status: string): string => {
+  switch (getStatusColor(status)) {
+    case 'text-status-running':
+      return 'bg-green-50 text-status-running';
+    case 'text-status-stopped':
+      return 'bg-red-50 text-status-stopped';
+    case 'text-status-warning':
+      return 'bg-yellow-50 text-status-warning';
     default:
-      return 'bg-gray-300';
+      return 'bg-gray-100 text-gray-700';
   }
+};
+
+// Read the time from a backup name such as shop_20261227_180011.tar.gz (server time)
+export const backupTime = (file: string): string => {
+  const match = file.match(/_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})\d{2}\./);
+  if (!match) return file;
+  const [, year, month, day, hour, minute] = match;
+  return `${year}-${month}-${day} ${hour}:${minute}`;
+};
+
+// The ports clients can use. A plain-only tenant can keep a reserved TLS port.
+export const openPorts = (tenant: Tenant): { label: string; port: number | string }[] => {
+  const mode = tenant.security_mode || 'tls-only';
+  return [
+    { label: 'TLS', port: mode !== 'plain-only' ? tenant.port_tls || tenant.port : '' },
+    { label: 'Plain', port: mode !== 'tls-only' ? tenant.port_plain || '' : '' },
+  ].filter((entry) => entry.port);
+};
+
+export const SECURITY_MODE_LABELS: Record<SecurityMode, string> = {
+  'tls-only': 'TLS only',
+  'dual-mode': 'TLS and plain text',
+  'plain-only': 'Plain text only',
 };
 
 // Format MB values for display
@@ -114,7 +137,7 @@ export const parseMemory = (memory: string): number => {
     G: 1024 * 1024 * 1024,
   };
   
-  const match = memory.match(/^([\d.]+)([BKMG])?$/i);
+  const match = memory.match(/^([\d.]+)([BKMG])?B?$/i);
   if (!match) return 0;
   
   const value = parseFloat(match[1]);

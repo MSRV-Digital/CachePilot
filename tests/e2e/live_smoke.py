@@ -37,18 +37,18 @@ def main():
 
         page.get_by_role("link", name="Health", exact=True).click()
         page.get_by_text("Overall Status").wait_for()
-        expect(page.locator("tr", has_text="Total Memory Used")).to_contain_text(re.compile(r"MB|GB"))
+        expect(page.locator("dl > div", has_text="Total Memory Used")).to_contain_text(re.compile(r"MB|GB"))
         print("ok  health page")
 
         page.get_by_role("link", name="Tenants", exact=True).click()
         page.get_by_text(re.compile(r"\d+ tenant\(s\) total")).wait_for()
-        names = [a.inner_text() for a in page.locator("tbody td a.font-semibold").all()]
+        names = [a.inner_text() for a in page.locator("tbody td a").all()]
         print(f"ok  tenant list: {len(names)} tenants")
 
         for name in names:
             page.goto(f"{BASE}/tenants/{name}")
             page.get_by_role("heading", name=name).wait_for()
-            page.get_by_text("Performance Statistics").wait_for()
+            page.get_by_role("heading", name="Instance").wait_for()
             status = page.locator(".status-badge").first.inner_text()
             body = page.locator("body").inner_text()
             for word in ("NaN", "undefined", "[object"):

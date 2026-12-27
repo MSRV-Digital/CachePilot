@@ -13,7 +13,7 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { getApiClient } from '../api/client';
-import type { Tenant, TenantCreateRequest, TenantUpdateRequest } from '../api/types';
+import type { SecurityMode, Tenant, TenantCreateRequest, TenantUpdateRequest } from '../api/types';
 
 export const useTenants = () => {
   // Fetch all tenants
@@ -78,10 +78,9 @@ export const useCreateTenant = () => {
 
   return useMutation<void, Error, TenantCreateRequest>({
     mutationFn: (data) => getApiClient().createTenant(data),
-    onSuccess: async () => {
-      // Invalidate and refetch to ensure fresh data
-      await queryClient.invalidateQueries({ queryKey: ['tenants'] });
-      await queryClient.refetchQueries({ queryKey: ['tenants'] });
+    onSuccess: (_, { tenant_name }) => {
+      ['tenant', 'backups', 'redisinsight-status'].forEach((key) => queryClient.removeQueries({ queryKey: [key, tenant_name] }));
+      queryClient.invalidateQueries({ queryKey: ['tenants'] });
     },
   });
 };
@@ -103,7 +102,9 @@ export const useDeleteTenant = () => {
 
   return useMutation<void, Error, { name: string; force?: boolean }>({
     mutationFn: ({ name, force }) => getApiClient().deleteTenant(name, force),
-    onSuccess: () => {
+    onSuccess: (_, { name }) => {
+      // A new tenant can reuse the name, so nothing cached may survive.
+      ['tenant', 'backups', 'redisinsight-status'].forEach((key) => queryClient.removeQueries({ queryKey: [key, name] }));
       queryClient.invalidateQueries({ queryKey: ['tenants'] });
     },
   });
@@ -146,7 +147,26 @@ export const useRestartTenant = () => {
 };
 
 export const useRotatePassword = () => {
+  const queryClient = useQueryClient();
+
   return useMutation<string, Error, string>({
     mutationFn: (name) => getApiClient().rotatePassword(name),
+    onSuccess: (_, name) => {
+      queryClient.removeQueries({ queryKey: ['handover', name] });
+      queryClient.invalidateQueries({ queryKey: ['tenant', name] });
+    },
+  });
+};
+
+export const useChangeSecurityMode = () => {
+  const queryClient = useQueryClient();
+
+  return useMutation<void, Error, { name: string; mode: SecurityMode }>({
+    mutationFn: ({ name, mode }) => getApiClient().changeSecurityMode(name, mode),
+    onSuccess: async (_, { name }) => {
+      queryClient.removeQueries({ queryKey: ['handover', name] });
+      queryClient.invalidateQueries({ queryKey: ['tenants'] });
+      await queryClient.invalidateQueries({ queryKey: ['tenant', name] });
+    },
   });
 };

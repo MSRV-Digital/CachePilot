@@ -35,9 +35,28 @@ export interface TenantCreateRequest {
 }
 
 export interface TenantUpdateRequest {
-  maxmemory_mb?: number;
-  docker_limit_mb?: number;
-  password?: string;
+  maxmemory_mb: number;
+  docker_limit_mb: number;
+}
+
+export interface Backup {
+  file: string;
+  size: string;
+}
+
+export interface HandoverConnection {
+  port: number;
+  connection_string: string;
+  wordpress_config: string;
+}
+
+export interface HandoverInfo {
+  host: string;
+  password: string;
+  ca_certificate: string;
+  credentials_text: string;
+  tls_connection?: HandoverConnection;
+  plaintext_connection?: HandoverConnection;
 }
 
 export interface BackupRequest {
@@ -65,6 +84,7 @@ export interface Alert {
   id: string;
   tenant?: string;
   severity: 'info' | 'warning' | 'critical';
+  title?: string;
   message: string;
   timestamp: string;
   resolved: boolean;

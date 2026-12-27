@@ -13,13 +13,13 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getApiClient } from '../api/client';
-import type { RedisInsightStatus } from '../api/types';
+import type { RedisInsightResponse } from '../api/types';
 
 /**
  * Hook to get RedisInsight status for a tenant
  */
 export const useRedisInsightStatus = (tenantName: string) => {
-  return useQuery<any>({
+  return useQuery<RedisInsightResponse, Error>({
     queryKey: ['redisinsight-status', tenantName],
     queryFn: async () => {
       const client = getApiClient();
