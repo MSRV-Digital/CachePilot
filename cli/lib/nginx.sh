@@ -71,7 +71,7 @@ generate_nginx_cert() {
     openssl req -x509 -nodes -days 1095 -newkey rsa:2048 \
         -keyout "${tenant_dir}/nginx/ssl/key.pem" \
         -out "${tenant_dir}/nginx/ssl/cert.pem" \
-        -subj "/C=DE/ST=Bavaria/L=Munich/O=MSRV Digital/CN=redisinsight-${tenant}" \
+        -subj "$(cert_subject "redisinsight-${tenant}")" \
         2>/dev/null
 }
 
@@ -83,5 +83,5 @@ create_htpasswd() {
     
     mkdir -p "${tenant_dir}/nginx"
     
-    echo "${username}:$(openssl passwd -apr1 ${password})" > "${tenant_dir}/nginx/.htpasswd"
+    echo "${username}:$(openssl passwd -apr1 -stdin <<< "$password")" > "${tenant_dir}/nginx/.htpasswd"
 }

@@ -38,29 +38,10 @@ fi
 LOGGER_INITIALIZED=false
 LOGGER_CONFIG_FILE="/etc/cachepilot/logging-config.yaml"
 LOGGER_DEFAULT_LEVEL="INFO"
-LOGGER_JSON_FORMAT=true
 LOGGER_COLORED_CONSOLE=true
 LOGGER_LOG_FILE="${LOGS_DIR:-/var/log/cachepilot}/cachepilot.log"
 LOGGER_AUDIT_FILE="${LOGS_DIR:-/var/log/cachepilot}/audit.log"
 LOGGER_METRICS_FILE="${LOGS_DIR:-/var/log/cachepilot}/metrics.log"
-
-_logger_parse_yaml() {
-    local yaml_file="$1"
-    local key="$2"
-    local default="$3"
-    
-    if [[ ! -f "$yaml_file" ]]; then
-        echo "$default"
-        return
-    fi
-    
-    local value=$(grep -E "^\s*${key}:" "$yaml_file" | head -1 | sed 's/.*:\s*//' | sed 's/#.*//' | xargs)
-    if [[ -n "$value" ]]; then
-        echo "$value"
-    else
-        echo "$default"
-    fi
-}
 
 log_init() {
     if [[ "$LOGGER_INITIALIZED" == "true" ]]; then
@@ -72,20 +53,15 @@ log_init() {
     mkdir -p "$LOGS_DIR" 2>/dev/null || true
     chmod 755 "$LOGS_DIR" 2>/dev/null || true
     
+    LOGGER_LOG_FILE="${LOGS_DIR}/cachepilot.log"
+    LOGGER_AUDIT_FILE="${LOGS_DIR}/audit.log"
+    LOGGER_METRICS_FILE="${LOGS_DIR}/metrics.log"
+    
     if [[ -f "$LOGGER_CONFIG_FILE" ]]; then
-        LOGGER_DEFAULT_LEVEL=$(_logger_parse_yaml "$LOGGER_CONFIG_FILE" "default_level" "INFO")
-        local json_format=$(_logger_parse_yaml "$LOGGER_CONFIG_FILE" "json_format" "true")
-        [[ "$json_format" == "true" ]] && LOGGER_JSON_FORMAT=true || LOGGER_JSON_FORMAT=false
-        local colored=$(_logger_parse_yaml "$LOGGER_CONFIG_FILE" "colored_console" "true")
-        [[ "$colored" == "true" ]] && LOGGER_COLORED_CONSOLE=true || LOGGER_COLORED_CONSOLE=false
-        
-        local file_path=$(_logger_parse_yaml "$LOGGER_CONFIG_FILE" "path" "${LOGS_DIR}/cachepilot.log")
-        file_path="${file_path//\$LOGS_DIR/$LOGS_DIR}"
-        file_path="${file_path//\${LOGS_DIR}/$LOGS_DIR}"
-        [[ -n "$file_path" ]] && LOGGER_LOG_FILE="$file_path"
-        
-        LOGGER_AUDIT_FILE="${LOGS_DIR}/audit.log"
-        LOGGER_METRICS_FILE="${LOGS_DIR}/metrics.log"
+        eval "$(parse_yaml "$LOGGER_CONFIG_FILE" "LOGCFG_")"
+        LOGGER_DEFAULT_LEVEL="${LOGCFG_logging_default_level:-INFO}"
+        LOGGER_COLORED_CONSOLE="${LOGCFG_logging_colored_console:-true}"
+        LOGGER_LOG_FILE="${LOGCFG_outputs_file_path:-$LOGGER_LOG_FILE}"
     fi
     
     touch "$LOGGER_LOG_FILE" "$LOGGER_AUDIT_FILE" "$LOGGER_METRICS_FILE" 2>/dev/null || true
@@ -94,31 +70,14 @@ log_init() {
     LOGGER_INITIALIZED=true
 }
 
-_logger_level_to_num() {
-    case "${1^^}" in
-        DEBUG) echo $LOG_LEVEL_DEBUG ;;
-        INFO)  echo $LOG_LEVEL_INFO ;;
-        WARN)  echo $LOG_LEVEL_WARN ;;
-        ERROR) echo $LOG_LEVEL_ERROR ;;
-        *)     echo $LOG_LEVEL_INFO ;;
-    esac
-}
-
 _logger_should_log() {
-    local level="$1"
-    local level_num=$(_logger_level_to_num "$level")
-    local default_num=$(_logger_level_to_num "$LOGGER_DEFAULT_LEVEL")
-    [[ $level_num -ge $default_num ]]
+    local -A order=([DEBUG]=0 [INFO]=1 [WARN]=2 [ERROR]=3)
+    [[ ${order[${1^^}]:-1} -ge ${order[${LOGGER_DEFAULT_LEVEL^^}]:-1} ]]
 }
 
 _logger_sanitize() {
-    local message="$1"
-    
-    message=$(echo "$message" | sed -E 's/(password|passwd|pwd)=[^ ]*/\1=[REDACTED]/gi')
-    message=$(echo "$message" | sed -E 's/(secret|token|key|credential)=[^ ]*/\1=[REDACTED]/gi')
-    message=$(echo "$message" | sed -E 's/(redis:\/\/:[^@]+@)/redis:\/\/:[REDACTED]@/gi')
-    
-    echo "$message"
+    sed -E -e 's/(password|passwd|pwd|secret|token|key|credential)=[^ ]*/\1=[REDACTED]/gi' \
+        -e 's/(rediss?:\/\/:)[^@]+@/\1[REDACTED]@/gi' <<< "$1"
 }
 
 _logger_escape_json() {
@@ -128,7 +87,8 @@ _logger_escape_json() {
     str="${str//$'\n'/\\n}"
     str="${str//$'\t'/\\t}"
     str="${str//$'\r'/\\r}"
-    echo "$str"
+    # Colors and other control characters are not allowed in JSON
+    printf '%s\n' "${str//[[:cntrl:]]/}"
 }
 
 log_to_json() {
@@ -161,8 +121,7 @@ log_to_json() {
         fi
     fi
     
-    json="${json},\"hostname\":\"$(hostname)\",\"pid\":$$}"
-    json="${json}}"
+    json="${json},\"hostname\":\"${HOSTNAME}\",\"pid\":$$}"
     echo "$json"
 }
 
@@ -173,7 +132,7 @@ _logger_write_file() {
     if [[ -f "$file" ]]; then
         echo "$json_log" >> "$file"
         
-        local file_size=$(stat -f%z "$file" 2>/dev/null || stat -c%s "$file" 2>/dev/null || echo 0)
+        local file_size=$(stat -c%s "$file" 2>/dev/null || echo 0)
         if [[ $file_size -gt 104857600 ]]; then
             local rotated="${file}.$(date +%Y%m%d-%H%M%S)"
             mv "$file" "$rotated"
@@ -311,8 +270,7 @@ log_audit() {
         fi
     fi
     
-    audit_json="${audit_json},\"hostname\":\"$(hostname)\",\"pid\":$$}"
-    audit_json="${audit_json}}"
+    audit_json="${audit_json},\"hostname\":\"${HOSTNAME}\",\"pid\":$$}"
     
     _logger_write_file "$audit_json" "$LOGGER_AUDIT_FILE"
     log_info "audit" "User '$user' performed '$action' on tenant '$tenant'" "$tenant"

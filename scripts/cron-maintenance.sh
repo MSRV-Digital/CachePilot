@@ -24,7 +24,6 @@ export LIB_DIR
 
 # Source required libraries (these will load paths from config)
 source "${BASE_DIR}/cli/lib/common.sh"
-source "${BASE_DIR}/cli/lib/logger.sh"
 source "${BASE_DIR}/cli/lib/docker.sh"
 source "${BASE_DIR}/cli/lib/health.sh"
 source "${BASE_DIR}/cli/lib/alerts.sh"
@@ -76,8 +75,9 @@ main() {
         
         # Create critical alert for unhealthy system
         alert_create "critical" "System health check failed" \
-            "Automated maintenance detected unhealthy system status" "" >/dev/null 2>&1
+            "Automated maintenance detected unhealthy system status" "" >/dev/null || true
     fi
+    [ $health_code -ge 2 ] || alert_resolve "" "System health check failed" || true
     
     # 2. Certificate Management
     log_message "Checking certificates..."
@@ -99,7 +99,8 @@ main() {
     "$REDIS_MGR" check-certs >> "$LOG_FILE" 2>&1 || true
     
     log_message "Renewing expiring certificates..."
-    "$REDIS_MGR" renew-certs all >> "$LOG_FILE" 2>&1 || true
+    "$REDIS_MGR" renew-certs all >> "$LOG_FILE" 2>&1 ||
+        log_message "✗ Some certificates could not be renewed, see above"
     
     # 3. Metric Collection
     log_message "Collecting metrics for all tenants..."
@@ -112,22 +113,26 @@ main() {
     
     # 4. Alert Management
     log_message "Checking active alerts..."
-    local unresolved_alerts=$(alert_list "" "" "false" 2>/dev/null | grep -o '"id"' | wc -l 2>/dev/null || echo "0")
-    unresolved_alerts=$(echo "$unresolved_alerts" | tr -d ' \n\r' | head -n1)
+    local unresolved_alerts
+    unresolved_alerts=$(alert_list "" "" "false" | jq length) || unresolved_alerts=0
     log_message "  Active alerts: ${unresolved_alerts}"
     
-    if [[ -n "$unresolved_alerts" ]] && [[ "$unresolved_alerts" -gt 0 ]]; then
+    if [[ "$unresolved_alerts" -gt 0 ]]; then
         log_warn "maintenance" "There are ${unresolved_alerts} unresolved alerts"
     fi
     
     # 5. Automated Backups
     log_message "Running automated backups..."
     backup_init
-    (
-        flock -w 600 9
+    if (
+        flock -w 600 9 || { echo "Another CachePilot command is still running"; exit 1; }
         backup_auto_run
-    ) 9>/run/lock/cachepilot.lock >> "$LOG_FILE" 2>&1
-    log_message "✓ Automated backups completed"
+    ) 9>/run/lock/cachepilot.lock >> "$LOG_FILE" 2>&1; then
+        log_message "✓ Automated backups completed"
+    else
+        log_message "✗ Automated backups had errors, see above"
+        log_error "maintenance" "Automated backups had errors"
+    fi
     
     # 6. Cleanup Tasks
     log_message "Running cleanup tasks..."
@@ -145,7 +150,7 @@ main() {
     # Clean up old resolved alerts (using configured retention)
     local alert_retention="${CONFIG_MONITORING[alert_retention_days]:-30}"
     log_message "  Cleaning up old resolved alerts (>${alert_retention} days)..."
-    alert_cleanup "$alert_retention" >> "$LOG_FILE" 2>&1
+    alert_cleanup "$alert_retention" >> "$LOG_FILE" 2>&1 || true
     
     # 7. Generate Statistics Report
     log_message "Generating statistics report..."
@@ -179,11 +184,8 @@ main() {
     
     # 10. RedisInsight Health Check
     log_message "Checking RedisInsight instances..."
-    local insight_running=0
-    local insight_stopped=0
-    # Count RedisInsight instances
-    local nginx_count=$(docker ps --filter "name=nginx-" --format '{{.Names}}' 2>/dev/null | wc -l || echo "0")
-    insight_running=${nginx_count}
+    local insight_running
+    insight_running=$(docker ps --format '{{.Names}}' | grep -c '^nginx-') || true
     log_message "  RedisInsight instances: ${insight_running} running"
     
     # 11. API Service Status Check
@@ -197,29 +199,27 @@ main() {
     
     # 12. Security Mode Validation
     log_message "Validating tenant security modes..."
-    local invalid_modes=0
-    local tls_only=$(grep -l "^SECURITY_MODE=tls-only" "${TENANTS_DIR}"/*/config.env 2>/dev/null | wc -l | tr -d ' \n\r' || echo "0")
-    local dual_mode=$(grep -l "^SECURITY_MODE=dual-mode" "${TENANTS_DIR}"/*/config.env 2>/dev/null | wc -l | tr -d ' \n\r' || echo "0")
-    local plain_only=$(grep -l "^SECURITY_MODE=plain-only" "${TENANTS_DIR}"/*/config.env 2>/dev/null | wc -l | tr -d ' \n\r' || echo "0")
+    # grep -c prints 0 and fails when nothing matches
+    local configs
+    configs=$(cat "${TENANTS_DIR}"/*/config.env 2>/dev/null) || configs=""
+    local tls_only dual_mode plain_only memory_only_count persistent_count
+    tls_only=$(grep -c "^SECURITY_MODE=tls-only" <<< "$configs") || true
+    dual_mode=$(grep -c "^SECURITY_MODE=dual-mode" <<< "$configs") || true
+    plain_only=$(grep -c "^SECURITY_MODE=plain-only" <<< "$configs") || true
     log_message "  Security modes: TLS-only=${tls_only}, Dual=${dual_mode}, Plain=${plain_only}"
     
     # 13. Persistence Mode Check
     log_message "Checking persistence modes..."
-    local memory_only_count=$(grep -l "^PERSISTENCE_MODE=memory-only" "${TENANTS_DIR}"/*/config.env 2>/dev/null | wc -l | tr -d ' \n\r' || echo "0")
-    local persistent_count=$(grep -l "^PERSISTENCE_MODE=persistent" "${TENANTS_DIR}"/*/config.env 2>/dev/null | wc -l | tr -d ' \n\r' || echo "0")
-    # Count tenants without explicit PERSISTENCE_MODE (defaults to memory-only)
-    local total_tenants=$(find "${TENANTS_DIR}" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' \n\r' || echo "0")
-    memory_only_count=$((total_tenants - persistent_count))
+    memory_only_count=$(grep -c "^PERSISTENCE_MODE=memory-only" <<< "$configs") || true
+    persistent_count=$(grep -c "^PERSISTENCE_MODE=persistent" <<< "$configs") || true
     log_message "  Persistence: Memory-only=${memory_only_count}, Persistent=${persistent_count}"
     
     # 14. Error Pattern Analysis
     log_message "Analyzing error patterns..."
-    local error_count=0
-    if command -v log_get_errors &>/dev/null; then
-        error_count=$(log_get_errors 100 2>/dev/null | grep -c '"level":"ERROR"' | tr -d ' \n\r' || echo "0")
-    fi
+    local error_count
+    error_count=$(log_query main "" 100 | grep -c '"level":"ERROR"') || true
     log_message "  Recent errors (last 100 entries): ${error_count}"
-    if [[ -n "$error_count" ]] && [[ "$error_count" -gt 10 ]]; then
+    if [[ "$error_count" -gt 10 ]]; then
         log_warn "maintenance" "High error count detected: ${error_count} errors in last 100 log entries"
     fi
     
@@ -228,7 +228,7 @@ main() {
     log_info "maintenance" "Automated maintenance tasks completed"
     
     # Log comprehensive summary to structured log
-    log_info "maintenance" "Maintenance summary" "" "{\"health_code\":${health_code},\"cert_code\":${cert_code},\"disk_code\":${disk_code},\"unresolved_alerts\":${unresolved_alerts},\"insight_running\":${insight_running},\"insight_stopped\":${insight_stopped},\"security_invalid\":${invalid_modes},\"memory_only\":${memory_only_count},\"persistent\":${persistent_count},\"recent_errors\":${error_count}}"
+    log_info "maintenance" "Maintenance summary" "" "{\"health_code\":${health_code},\"cert_code\":${cert_code},\"disk_code\":${disk_code},\"unresolved_alerts\":${unresolved_alerts},\"insight_running\":${insight_running},\"memory_only\":${memory_only_count},\"persistent\":${persistent_count},\"recent_errors\":${error_count}}"
 }
 
 # Run main maintenance routine

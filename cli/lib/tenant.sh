@@ -25,26 +25,28 @@ rollback_failed_create() {
     rm -rf "${TENANTS_DIR:?}/${tenant}"
 }
 
+check_memory_limits() {
+    if [[ ! "$1" =~ ^[1-9][0-9]{0,6}$ || ! "$2" =~ ^[1-9][0-9]{0,6}$ ]]; then
+        error "Memory limits must be whole numbers in MB"
+    fi
+    if [[ $1 -ge $2 ]]; then
+        error "maxmemory must be less than docker_limit"
+    fi
+}
+
 create_tenant() {
     local tenant="$1"
-    local maxmemory="${2:-256}"
+    local maxmemory="${2:-${DEFAULT_REDIS_MEMORY:-256}}"
     local docker_limit="${3:-}"
-    local security_mode="${4:-tls-only}"
-    local persistence_mode="${5:-memory-only}"
+    local security_mode="${4:-${CONFIG_defaults_security_mode:-tls-only}}"
+    local persistence_mode="${5:-${CONFIG_defaults_persistence_mode:-memory-only}}"
     local user="${AUDIT_USER:-${USER:-system}}"
     
-    # Handle docker_limit - calculate default or validate
-    if [[ -z "$docker_limit" ]] || [[ "$docker_limit" == "no" ]] || [[ "$docker_limit" == "yes" ]]; then
-        # Calculate default: maxmemory * 2
+    if [[ -z "$docker_limit" && "$maxmemory" =~ ^[0-9]+$ ]]; then
         docker_limit=$((maxmemory * 2))
-        log "Docker limit not specified or invalid, using default: ${docker_limit}MB"
+        log "Docker limit not specified, using default: ${docker_limit}MB"
     fi
-    
-    # Get default persistence_mode from system.yaml if not specified
-    if [[ "$persistence_mode" == "memory-only" ]] && [[ -f "$CONFIG_FILE" ]]; then
-        local yaml_persistence=$(grep "persistence_mode:" "$CONFIG_FILE" | head -1 | awk '{print $2}' || echo "memory-only")
-        persistence_mode="${yaml_persistence:-memory-only}"
-    fi
+    check_memory_limits "$maxmemory" "$docker_limit"
     
     # Validate persistence mode
     if [[ ! "$persistence_mode" =~ ^(memory-only|persistent)$ ]]; then
@@ -189,6 +191,10 @@ remove_tenant() {
             log_audit "$user" "tenant_delete" "$tenant" "{\"status\":\"cancelled\"}"
             error "Deletion cancelled"
         fi
+        
+        # Only now, so the open question did not block other commands
+        lock_changes
+        require_tenant "$tenant"
     else
         warn "Force deleting tenant '$tenant' and all its data!"
     fi
@@ -200,6 +206,7 @@ remove_tenant() {
     
     log "Removing tenant directory..."
     rm -rf "$tenant_dir"
+    alert_resolve "$tenant" || true
     
     log_audit "$user" "tenant_delete" "$tenant" "{\"status\":\"success\"}"
     
@@ -214,8 +221,17 @@ start_tenant() {
     
     log "Starting tenant: $tenant"
     
-    if ! start_container "$tenant"; then
-        if docker ps --format '{{.Names}}' | grep -q "^redis-${tenant}$"; then
+    # An update can have changed docker-compose.yml, and then this recreates Redis
+    local was_running=false
+    if tenant_running "$tenant"; then
+        was_running=true
+        export_tenant "$tenant" || error "Could not save data, nothing was changed: $tenant"
+    fi
+    
+    if start_container "$tenant"; then
+        [[ "$was_running" == false ]] || discard_snapshot "$tenant"
+    else
+        if tenant_running "$tenant"; then
             warn "Container started but health check timed out - may still be starting"
             log_audit "$user" "tenant_start" "$tenant" "{\"status\":\"success\",\"note\":\"health_check_timeout\"}"
             success "Tenant started: $tenant (health check pending)"
@@ -270,10 +286,7 @@ set_memory_limits() {
     local user="${AUDIT_USER:-${USER:-system}}"
     
     require_tenant "$tenant"
-    
-    if [[ $maxmemory -ge $docker_limit ]]; then
-        error "maxmemory must be less than docker_limit"
-    fi
+    check_memory_limits "$maxmemory" "$docker_limit"
     
     local tenant_dir="${TENANTS_DIR}/${tenant}"
     
@@ -283,8 +296,8 @@ set_memory_limits() {
     
     snapshot_tenant "$tenant" || error "Could not save data, nothing was changed: $tenant"
     
-    sed -i "s/^MAXMEMORY=.*/MAXMEMORY=${maxmemory}/" "${tenant_dir}/config.env"
-    sed -i "s/^DOCKER_LIMIT=.*/DOCKER_LIMIT=${docker_limit}/" "${tenant_dir}/config.env"
+    set_tenant_value "$tenant" MAXMEMORY "$maxmemory"
+    set_tenant_value "$tenant" DOCKER_LIMIT "$docker_limit"
     
     sed -i "s/^maxmemory .*/maxmemory ${maxmemory}mb/" "${tenant_dir}/redis.conf"
     
@@ -305,7 +318,7 @@ rotate_password() {
     require_tenant "$tenant"
     
     local tenant_dir="${TENANTS_DIR}/${tenant}"
-    source "${tenant_dir}/config.env"
+    load_tenant "$tenant"
     
     local new_password=$(generate_password)
     
@@ -313,7 +326,7 @@ rotate_password() {
     
     snapshot_tenant "$tenant" || error "Could not save data, nothing was changed: $tenant"
     
-    sed -i "s/^PASSWORD=.*/PASSWORD=${new_password}/" "${tenant_dir}/config.env"
+    set_tenant_value "$tenant" PASSWORD "$new_password"
     sed -i "s/^requirepass .*/requirepass ${new_password}/" "${tenant_dir}/redis.conf"
     
     write_tenant_compose "$tenant"
@@ -344,7 +357,7 @@ set_access_mode() {
     fi
     
     local tenant_dir="${TENANTS_DIR}/${tenant}"
-    source "${tenant_dir}/config.env"
+    load_tenant "$tenant"
     
     local current_mode="${SECURITY_MODE:-tls-only}"
     
@@ -397,9 +410,9 @@ set_access_mode() {
     snapshot_tenant "$tenant" || error "Could not save data, nothing was changed: $tenant"
     
     # Update config.env
-    sed -i "s/^SECURITY_MODE=.*/SECURITY_MODE=${new_mode}/" "${tenant_dir}/config.env"
-    sed -i "s/^PORT_TLS=.*/PORT_TLS=${port_tls}/" "${tenant_dir}/config.env"
-    sed -i "s/^PORT_PLAIN=.*/PORT_PLAIN=${port_plain}/" "${tenant_dir}/config.env"
+    set_tenant_value "$tenant" SECURITY_MODE "$new_mode"
+    set_tenant_value "$tenant" PORT_TLS "$port_tls"
+    set_tenant_value "$tenant" PORT_PLAIN "$port_plain"
     
     # Regenerate Redis configuration
     log "Updating Redis configuration..."
@@ -450,9 +463,12 @@ set_access_mode() {
 
 show_logs() {
     local tenant="$1"
-    local lines="${2:-100}"
+    local lines="${2:-50}"
+    local follow="${3:-}"
     
     require_tenant "$tenant"
+    [[ "$lines" =~ ^[0-9]+$ ]] || error "The number of lines must be a whole number"
+    [[ -z "$follow" || "$follow" == "-f" ]] || error "Unknown option: $follow"
     
-    docker logs "redis-${tenant}" --tail "$lines" --follow
+    docker logs ${follow:+--follow} --tail "$lines" "redis-${tenant}"
 }

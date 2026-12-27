@@ -14,39 +14,13 @@
 # Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 #
 
-HEALTH_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MONITORING_CONFIG="${CONFIG_DIR:-/etc/cachepilot}/monitoring-config.yaml"
-_HEALTH_INITIALIZED=false
-
 HEALTH_STATUS_HEALTHY="healthy"
 HEALTH_STATUS_DEGRADED="degraded"
 HEALTH_STATUS_UNHEALTHY="unhealthy"
 
-DISK_SPACE_WARNING_PERCENT=${DISK_SPACE_WARNING_PERCENT:-80}
-DISK_SPACE_CRITICAL_PERCENT=${DISK_SPACE_CRITICAL_PERCENT:-90}
-CERT_EXPIRY_WARNING_DAYS=${CERT_EXPIRY_WARNING_DAYS:-30}
-CERT_EXPIRY_CRITICAL_DAYS=${CERT_EXPIRY_CRITICAL_DAYS:-7}
-MEMORY_WARNING_PERCENT=${MEMORY_WARNING_PERCENT:-85}
-MEMORY_CRITICAL_PERCENT=${MEMORY_CRITICAL_PERCENT:-95}
-
-health_init() {
-    if [ "${_HEALTH_INITIALIZED}" = true ]; then
-        return 0
-    fi
-    
-    log_debug "health" "Initializing health system"
-    
-    if [ -f "${MONITORING_CONFIG}" ]; then
-        log_debug "health" "Monitoring configuration found"
-    fi
-    
-    _HEALTH_INITIALIZED=true
-    log_info "health" "Health system initialized"
-    return 0
-}
-
 health_check_system() {
     log_debug "health" "Starting system health check" >&2
+    load_monitoring_config
     
     local issues=()
     local warnings=()
@@ -91,8 +65,10 @@ health_check_system() {
     local running_tenants=0
     local unhealthy_tenants=()
     
-    local running_names
-    running_names="$(docker ps --format '{{.Names}}')"
+    # A tenant stopped on purpose has no container. One that crashed still has it.
+    local running_names all_names
+    running_names="$(docker ps --format '{{.Names}}')" || running_names=""
+    all_names="$(docker ps -a --format '{{.Names}}')" || all_names=""
     
     # Tenant checks mostly wait for Docker, so run eight at a time.
     local results
@@ -122,6 +98,12 @@ health_check_system() {
                         if [ "${status}" = "${HEALTH_STATUS_HEALTHY}" ]; then
                             status="${HEALTH_STATUS_DEGRADED}"
                         fi
+                    fi
+                elif grep -qx "redis-${tenant_name}" <<< "${all_names}"; then
+                    unhealthy_tenants+=("${tenant_name}")
+                    warnings+=("Tenant ${tenant_name}: Container stopped unexpectedly")
+                    if [ "${status}" = "${HEALTH_STATUS_HEALTHY}" ]; then
+                        status="${HEALTH_STATUS_DEGRADED}"
                     fi
                 fi
             fi
@@ -172,7 +154,8 @@ health_check_system() {
 }
 EOF
     
-    log_info "health" "System health check completed: ${status}" "" "{\"total_tenants\":${total_tenants},\"running_tenants\":${running_tenants},\"issues\":${#all_issues[@]}}" >&2
+    # Runs every few seconds while someone has the web interface open
+    log_debug "health" "System health check completed: ${status}" "" "{\"total_tenants\":${total_tenants},\"running_tenants\":${running_tenants},\"issues\":${#all_issues[@]}}" >&2
     
     case "${status}" in
         "${HEALTH_STATUS_HEALTHY}") return 0 ;;
@@ -215,7 +198,7 @@ health_check_tenant() {
     fi
     
     local memory_info
-    memory_info=$(redis_exec "${tenant_name}" INFO memory 2>/dev/null) || memory_info=""
+    memory_info=$(REDIS_TIMEOUT=5 redis_exec "${tenant_name}" INFO memory 2>/dev/null) || memory_info=""
     if [[ "${memory_info}" != *used_memory:* ]]; then
         echo "Redis not responding"
         return 1
@@ -228,10 +211,10 @@ health_check_tenant() {
         local max_memory_bytes=$((maxmemory * 1024 * 1024))
         local usage_percent=$((used_memory * 100 / max_memory_bytes))
         
-        if [ ${usage_percent} -ge ${MEMORY_CRITICAL_PERCENT} ]; then
+        if [ ${usage_percent} -ge ${MEMORY_CRITICAL_PERCENT:-95} ]; then
             echo "Memory usage critical: ${usage_percent}%"
             return 1
-        elif [ ${usage_percent} -ge ${MEMORY_WARNING_PERCENT} ]; then
+        elif [ ${usage_percent} -ge ${MEMORY_WARNING_PERCENT:-85} ]; then
             echo "Memory usage high: ${usage_percent}%"
             return 1
         fi
@@ -244,89 +227,68 @@ health_check_tenant() {
 
 health_check_certificates() {
     log_debug "health" "Checking certificate expiries"
+    load_monitoring_config
     
-    local ca_cert="${CA_DIR}/ca.crt"
-    local issues=()
-    local warnings=()
-    local return_code=0
+    local critical=() warnings=()
+    local names=() dates=()
+    local file name expiry
     
-    if [ -f "${ca_cert}" ]; then
-        local expiry_date=$(openssl x509 -in "${ca_cert}" -noout -enddate 2>/dev/null | cut -d= -f2)
-        if [ -n "${expiry_date}" ]; then
-            local expiry_epoch=$(date -d "${expiry_date}" +%s 2>/dev/null || date -j -f "%b %d %T %Y %Z" "${expiry_date}" +%s 2>/dev/null)
-            local now_epoch=$(date +%s)
-            local days_until_expiry=$(( (expiry_epoch - now_epoch) / 86400 ))
-            
-            if [ ${days_until_expiry} -le ${CERT_EXPIRY_CRITICAL_DAYS} ]; then
-                issues+=("CA certificate expires in ${days_until_expiry} days")
-                return_code=2
-            elif [ ${days_until_expiry} -le ${CERT_EXPIRY_WARNING_DAYS} ]; then
-                warnings+=("CA certificate expires in ${days_until_expiry} days")
-                if [ ${return_code} -eq 0 ]; then
-                    return_code=1
-                fi
-            fi
+    if [ ! -f "${CA_DIR}/ca.crt" ]; then
+        critical+=("CA certificate not found")
+    fi
+    
+    for file in "${CA_DIR}/ca.crt" "${TENANTS_DIR}"/*/certs/redis.crt; do
+        [ -f "${file}" ] || continue
+        name="${file%/certs/redis.crt}"
+        name="${name##*/}"
+        [ "${name}" != "ca.crt" ] || name="CA"
+        if expiry=$(openssl x509 -in "${file}" -noout -enddate 2>/dev/null); then
+            names+=("${name}")
+            dates+=("${expiry#*=}")
+        else
+            critical+=("${name} certificate is not readable")
         fi
-    else
-        issues+=("CA certificate not found")
-        return_code=2
-    fi
+    done
     
-    if [ -d "${TENANTS_DIR}" ]; then
-        for tenant_dir in "${TENANTS_DIR}"/*; do
-            if [ -d "${tenant_dir}" ]; then
-                local tenant_name=$(basename "${tenant_dir}")
-                local tenant_cert="${tenant_dir}/certs/redis.crt"
-                
-                if [ -f "${tenant_cert}" ]; then
-                    local expiry_date=$(openssl x509 -in "${tenant_cert}" -noout -enddate 2>/dev/null | cut -d= -f2)
-                    if [ -n "${expiry_date}" ]; then
-                        local expiry_epoch=$(date -d "${expiry_date}" +%s 2>/dev/null || date -j -f "%b %d %T %Y %Z" "${expiry_date}" +%s 2>/dev/null)
-                        local now_epoch=$(date +%s)
-                        local days_until_expiry=$(( (expiry_epoch - now_epoch) / 86400 ))
-                        
-                        if [ ${days_until_expiry} -le ${CERT_EXPIRY_CRITICAL_DAYS} ]; then
-                            issues+=("${tenant_name} certificate expires in ${days_until_expiry} days")
-                            return_code=2
-                        elif [ ${days_until_expiry} -le ${CERT_EXPIRY_WARNING_DAYS} ]; then
-                            warnings+=("${tenant_name} certificate expires in ${days_until_expiry} days")
-                            if [ ${return_code} -eq 0 ]; then
-                                return_code=1
-                            fi
-                        fi
-                    fi
-                fi
-            fi
-        done
-    fi
+    # One date call for all, because the web interface asks for this all the time
+    local now days i=0
+    now=$(date +%s)
+    while read -r expiry; do
+        days=$(( (expiry - now) / 86400 ))
+        if [ "${days}" -le "${CERT_EXPIRY_CRITICAL_DAYS:-7}" ]; then
+            critical+=("${names[i]} certificate expires in ${days} days")
+        elif [ "${days}" -le "${CERT_EXPIRY_WARNING_DAYS:-30}" ]; then
+            warnings+=("${names[i]} certificate expires in ${days} days")
+        fi
+        i=$((i + 1))
+    done < <([ "${#dates[@]}" -eq 0 ] || printf '%s\n' "${dates[@]}" | date -f - +%s)
     
-    if [ ${#issues[@]} -gt 0 ]; then
-        echo "${issues[*]}"
+    if [ ${#critical[@]} -gt 0 ]; then
+        echo "${critical[*]}"
+        return 2
     elif [ ${#warnings[@]} -gt 0 ]; then
         echo "${warnings[*]}"
-    else
-        echo "All certificates valid"
+        return 1
     fi
-    
-    return ${return_code}
+    echo "All certificates valid"
 }
 
 health_check_disk_space() {
     log_debug "health" "Checking disk space"
+    load_monitoring_config
     
-    local work_dir="${TENANTS_DIR}"
-    local usage=$(df -h "${work_dir}" | awk 'NR==2 {print $5}' | sed 's/%//')
+    local usage=$(df --output=pcent "${TENANTS_DIR}" | tail -1 | tr -d ' %')
     
     if [ -z "${usage}" ]; then
         echo "Unable to determine disk usage"
         return 2
     fi
     
-    if [ ${usage} -ge ${DISK_SPACE_CRITICAL_PERCENT} ]; then
-        echo "Disk usage at ${usage}% (critical threshold: ${DISK_SPACE_CRITICAL_PERCENT}%)"
+    if [ ${usage} -ge ${DISK_SPACE_CRITICAL_PERCENT:-90} ]; then
+        echo "Disk usage at ${usage}% (critical threshold: ${DISK_SPACE_CRITICAL_PERCENT:-90}%)"
         return 2
-    elif [ ${usage} -ge ${DISK_SPACE_WARNING_PERCENT} ]; then
-        echo "Disk usage at ${usage}% (warning threshold: ${DISK_SPACE_WARNING_PERCENT}%)"
+    elif [ ${usage} -ge ${DISK_SPACE_WARNING_PERCENT:-80} ]; then
+        echo "Disk usage at ${usage}% (warning threshold: ${DISK_SPACE_WARNING_PERCENT:-80}%)"
         return 1
     else
         echo "Disk usage at ${usage}%"
@@ -337,13 +299,12 @@ health_check_disk_space() {
 health_check_docker() {
     log_debug "health" "Checking Docker daemon"
     
-    if ! docker info >/dev/null 2>&1; then
-        echo "Docker daemon not responding"
-        return 1
-    fi
-    
-    if ! docker network inspect cachepilot-net >/dev/null 2>&1; then
-        echo "cachepilot-net network missing"
+    if ! timeout 10 docker network inspect cachepilot-net >/dev/null 2>&1; then
+        if timeout 10 docker version >/dev/null 2>&1; then
+            echo "cachepilot-net network missing"
+        else
+            echo "Docker daemon not responding"
+        fi
         return 1
     fi
     
@@ -351,7 +312,6 @@ health_check_docker() {
     return 0
 }
 
-export -f health_init
 export -f health_check_system
 export -f health_check_tenant
 export -f health_check_certificates

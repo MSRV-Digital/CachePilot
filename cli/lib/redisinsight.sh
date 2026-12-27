@@ -15,8 +15,8 @@
 #
 
 get_next_insight_port() {
-    local start_port=8300
-    local end_port=8399
+    local start_port="${INSIGHT_PORT_START:-8300}"
+    local end_port="${INSIGHT_PORT_END:-8599}"
     local used_ports=$(find "${TENANTS_DIR}" -name "config.env" -exec grep -h "^INSIGHT_PORT=" {} \; 2>/dev/null | cut -d= -f2 | sort -n)
     
     for port in $(seq $start_port $end_port); do
@@ -29,19 +29,38 @@ get_next_insight_port() {
     error "No available RedisInsight ports in range ${start_port}-${end_port}"
 }
 
+# Removes the RedisInsight containers and settings of a tenant. Redis keeps running.
+remove_insight() {
+    local tenant="$1"
+    
+    docker rm -f "nginx-${tenant}" >/dev/null 2>&1 || true
+    docker rm -f "redisinsight-${tenant}" >/dev/null 2>&1 || true
+    sed -i '/^INSIGHT_\(PORT\|USER\|PASS\)=/d' "${TENANTS_DIR}/${tenant}/config.env"
+    write_tenant_compose "$tenant"
+}
+
+# Without this, a failed enable would look enabled and could not be repeated.
+rollback_failed_insight() {
+    warn "RedisInsight did not start, removing it again: $INSIGHT_ROLLBACK_TENANT"
+    remove_insight "$INSIGHT_ROLLBACK_TENANT"
+    # The snapshot stays if Redis is not healthy, so nothing is lost
+    ! wait_healthy "$INSIGHT_ROLLBACK_TENANT" 5 || discard_snapshot "$INSIGHT_ROLLBACK_TENANT"
+}
+
 enable_redisinsight() {
     local tenant="$1"
     require_tenant "$tenant"
     
     local tenant_dir="${TENANTS_DIR}/${tenant}"
-    source "${tenant_dir}/config.env"
+    load_tenant "$tenant"
     
     if [[ -n "${INSIGHT_PORT:-}" ]] && [[ "${INSIGHT_PORT:-0}" != "0" ]]; then
         warn "RedisInsight is already enabled for tenant: $tenant (Port: ${INSIGHT_PORT})"
         return 0
     fi
     
-    local insight_port=$(get_next_insight_port)
+    local insight_port
+    insight_port=$(get_next_insight_port)
     local insight_user="admin"
     local insight_pass=$(generate_password 16)
     
@@ -49,11 +68,19 @@ enable_redisinsight() {
     log "  RedisInsight Port: ${insight_port}"
     log "  Public URL: https://${SERVER_URL}:${insight_port}"
     
-    {
-        echo "INSIGHT_PORT=${insight_port}"
-        echo "INSIGHT_USER=${insight_user}"
-        echo "INSIGHT_PASS=${insight_pass}"
-    } >> "${tenant_dir}/config.env"
+    # Starting can recreate Redis, if an update has changed docker-compose.yml
+    local was_running=false
+    if tenant_running "$tenant"; then
+        was_running=true
+        export_tenant "$tenant" || error "Could not save data, nothing was changed: $tenant"
+    fi
+    
+    INSIGHT_ROLLBACK_TENANT="$tenant"
+    trap rollback_failed_insight EXIT
+    
+    set_tenant_value "$tenant" INSIGHT_PORT "$insight_port"
+    set_tenant_value "$tenant" INSIGHT_USER "$insight_user"
+    set_tenant_value "$tenant" INSIGHT_PASS "$insight_pass"
     
     mkdir -p "${tenant_dir}/redisinsight-data"
     chown -R 1000:1000 "${tenant_dir}/redisinsight-data"
@@ -81,7 +108,12 @@ enable_redisinsight() {
     log "RedisInsight will auto-configure Redis connection from environment variables"
     sleep 3
     
-    if docker ps --format '{{.Names}}' | grep -q "^nginx-${tenant}$"; then
+    wait_healthy "$tenant"
+    [[ "$was_running" == false ]] || discard_snapshot "$tenant"
+    
+    if docker ps --format '{{.Names}} {{.Status}}' | grep -q "^nginx-${tenant} Up"; then
+        trap - EXIT
+        generate_handover "$tenant"
         success "RedisInsight enabled for tenant: $tenant"
         echo ""
         echo "Access RedisInsight:"
@@ -111,7 +143,7 @@ disable_redisinsight() {
     require_tenant "$tenant"
     
     local tenant_dir="${TENANTS_DIR}/${tenant}"
-    source "${tenant_dir}/config.env"
+    load_tenant "$tenant"
     
     if [[ -z "${INSIGHT_PORT:-}" ]] || [[ "${INSIGHT_PORT:-0}" == "0" ]]; then
         warn "RedisInsight is not enabled for tenant: $tenant"
@@ -120,14 +152,8 @@ disable_redisinsight() {
     
     log "Disabling RedisInsight for tenant: $tenant"
     
-    docker rm -f "nginx-${tenant}" 2>/dev/null || true
-    docker rm -f "redisinsight-${tenant}" 2>/dev/null || true
-    
-    sed -i '/^INSIGHT_PORT=/d' "${tenant_dir}/config.env"
-    sed -i '/^INSIGHT_USER=/d' "${tenant_dir}/config.env"
-    sed -i '/^INSIGHT_PASS=/d' "${tenant_dir}/config.env"
-    
-    write_tenant_compose "$tenant"
+    remove_insight "$tenant"
+    generate_handover "$tenant"
     
     success "RedisInsight disabled for tenant: $tenant"
 }
@@ -137,7 +163,7 @@ show_redisinsight_status() {
     require_tenant "$tenant"
     
     local tenant_dir="${TENANTS_DIR}/${tenant}"
-    source "${tenant_dir}/config.env"
+    load_tenant "$tenant"
     
     echo ""
     echo "RedisInsight Status for: $tenant"

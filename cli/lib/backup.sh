@@ -15,8 +15,9 @@
 #
 
 BACKUP_DIR="${BACKUPS_DIR:-/var/cachepilot/backups}"
-BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}"
-BACKUP_MAX_COUNT="${BACKUP_MAX_COUNT:-50}"
+BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-${CONFIG_BACKUP[retention_days]:-30}}"
+# Every backup is kept this long. Older days keep only their newest backup.
+BACKUP_KEEP_ALL_DAYS=7
 
 backup_init() {
     BACKUP_DIR="${BACKUPS_DIR:-${BACKUP_DIR}}"
@@ -32,31 +33,30 @@ backup_create() {
     require_tenant "$tenant"
     
     local tenant_dir="${TENANTS_DIR}/${tenant}"
-    if [ ! -d "$tenant_dir" ]; then
-        log_error "backup" "Tenant not found" "$tenant"
-        return 1
-    fi
-    
     local timestamp=$(date +%Y%m%d_%H%M%S)
     local backup_file="$BACKUP_DIR/${tenant}_${timestamp}.tar.gz"
     
     log_info "backup" "Creating backup" "$tenant" "{\"type\":\"$backup_type\",\"file\":\"$backup_file\"}"
+    
+    rm -f "$BACKUP_DIR/${tenant}_"*.partial
     
     if ! export_tenant "$tenant"; then
         log_error "backup" "Could not save Redis data" "$tenant"
         return 1
     fi
     
+    # Written under another name first, so a cut-off file never looks like a backup.
     # tar exits with 1 when a file changes while it reads, which only happens to
     # the RedisInsight database. Anything above 1 is a real failure.
     local tar_status=0
-    tar -czf "$backup_file" -C "$tenant_dir" . 2>/dev/null || tar_status=$?
+    (umask 077; tar -czf "$backup_file.partial" -C "$tenant_dir" . 2>/dev/null) || tar_status=$?
     discard_snapshot "$tenant"
     
-    if [ "$tar_status" -le 1 ]; then
-        local size=$(stat -f%z "$backup_file" 2>/dev/null || stat -c%s "$backup_file" 2>/dev/null)
+    if [ "$tar_status" -le 1 ] && { [ "${CONFIG_BACKUP[verify_after_backup]:-true}" != "true" ] ||
+            backup_verify "$backup_file.partial"; } && mv "$backup_file.partial" "$backup_file"; then
+        local size=$(stat -c%s "$backup_file")
         log_info "backup" "Backup created successfully" "$tenant" "{\"file\":\"$backup_file\",\"size\":$size}"
-        log_audit "system" "backup_created" "$tenant" "{\"file\":\"$backup_file\",\"type\":\"$backup_type\"}"
+        log_audit "${AUDIT_USER:-system}" "backup_created" "$tenant" "{\"file\":\"$backup_file\",\"type\":\"$backup_type\"}"
         
         echo "$timestamp" > "$tenant_dir/LAST_BACKUP"
         
@@ -64,7 +64,7 @@ backup_create() {
         return 0
     else
         log_error "backup" "Backup creation failed" "$tenant"
-        rm -f "$backup_file"
+        rm -f "$backup_file.partial"
         return 1
     fi
 }
@@ -113,6 +113,11 @@ backup_restore() {
         rm -rf "$work"
         return 1
     fi
+    if ! grep -qx "TENANT=${tenant}" "$work/new/config.env"; then
+        log_error "backup" "Backup belongs to another tenant" "$tenant" "{\"file\":\"$backup_file\"}"
+        rm -rf "$work"
+        return 1
+    fi
     
     if ! snapshot_tenant "$tenant" || ! stop_container "$tenant"; then
         log_error "backup" "Could not stop tenant for restore" "$tenant"
@@ -130,7 +135,7 @@ backup_restore() {
         cd /
         rm -rf "$work"
         log_info "backup" "Backup restored successfully" "$tenant"
-        log_audit "system" "backup_restored" "$tenant" "{\"file\":\"$backup_file\"}"
+        log_audit "${AUDIT_USER:-system}" "backup_restored" "$tenant" "{\"file\":\"$backup_file\"}"
         return 0
     fi
     
@@ -167,8 +172,8 @@ backup_list() {
         for backup in "$BACKUP_DIR/${tenant}_"*.tar.gz; do
             [ -f "$backup" ] || continue
             local filename=$(basename "$backup")
-            local size=$(stat -f%z "$backup" 2>/dev/null || stat -c%s "$backup" 2>/dev/null)
-            local mtime=$(stat -f%m "$backup" 2>/dev/null || stat -c%Y "$backup" 2>/dev/null)
+            local size=$(stat -c%s "$backup")
+            local mtime=$(stat -c%Y "$backup")
             
             if [ "$first" = true ]; then
                 first=false
@@ -192,7 +197,8 @@ backup_verify() {
         return 1
     fi
     
-    if tar -tzf "$backup_file" >/dev/null 2>&1; then
+    # grep must read to the end, or tar stops before it has checked the whole file
+    if tar -tzf "$backup_file" 2>/dev/null | grep -x "./config.env" >/dev/null; then
         log_debug "backup" "Backup verification passed" "" "{\"file\":\"$backup_file\"}"
         return 0
     else
@@ -203,67 +209,49 @@ backup_verify() {
 
 backup_cleanup() {
     local tenant="$1"
+    local oldest keep_all_from
+    oldest=$(date -d "$BACKUP_RETENTION_DAYS days ago" +%Y%m%d)
+    keep_all_from=$(date -d "$BACKUP_KEEP_ALL_DAYS days ago" +%Y%m%d)
     
-    if [ ! -d "$BACKUP_DIR" ]; then
-        return 0
-    fi
-    
-    local count=0
-    local deleted=0
-    
+    local backup day last_day=""
     while IFS= read -r backup; do
-        [ -f "$backup" ] || continue
-        count=$((count + 1))
+        [[ "$backup" =~ _([0-9]{8})_[0-9]{6}\.tar\.gz$ ]] || continue
+        day="${BASH_REMATCH[1]}"
         
-        local mtime=$(stat -f%m "$backup" 2>/dev/null || stat -c%Y "$backup" 2>/dev/null)
-        local age_days=$(( ($(date +%s) - mtime) / 86400 ))
-        
-        if [ $age_days -gt $BACKUP_RETENTION_DAYS ] || [ $count -gt $BACKUP_MAX_COUNT ]; then
-            log_info "backup" "Removing old backup" "$tenant" "{\"file\":\"$(basename "$backup")\",\"age_days\":$age_days}"
+        if [[ "$day" < "$oldest" ]] || [[ "$day" < "$keep_all_from" && "$day" == "$last_day" ]]; then
+            log_info "backup" "Removing old backup" "$tenant" "{\"file\":\"$(basename "$backup")\"}"
             rm -f "$backup"
-            deleted=$((deleted + 1))
         fi
-    done < <(ls -t "$BACKUP_DIR/${tenant}_"*.tar.gz 2>/dev/null || true)
-    
-    if [ $deleted -gt 0 ]; then
-        log_info "backup" "Cleanup completed" "$tenant" "{\"deleted\":$deleted}"
-    fi
+        last_day="$day"
+    done < <(printf '%s\n' "$BACKUP_DIR/${tenant}_"*.tar.gz | sort -r)
 }
 
 backup_schedule_enable() {
     local tenant="$1"
     local schedule="${2:-daily}"
     
+    require_tenant "$tenant"
     log_info "backup" "Enabling backup schedule" "$tenant" "{\"schedule\":\"$schedule\"}"
     
-    local tenant_dir="${TENANTS_DIR}/${tenant}"
-    if [ ! -d "$tenant_dir" ]; then
-        log_error "backup" "Tenant not found" "$tenant"
-        return 1
-    fi
+    set_tenant_value "$tenant" BACKUP_ENABLED true
+    set_tenant_value "$tenant" BACKUP_SCHEDULE "$schedule"
     
-    echo "BACKUP_ENABLED=true" >> "$tenant_dir/config.env"
-    echo "BACKUP_SCHEDULE=$schedule" >> "$tenant_dir/config.env"
-    
-    log_audit "system" "backup_schedule_enabled" "$tenant" "{\"schedule\":\"$schedule\"}"
+    log_audit "${AUDIT_USER:-system}" "backup_schedule_enabled" "$tenant" "{\"schedule\":\"$schedule\"}"
     return 0
 }
 
 backup_schedule_disable() {
     local tenant="$1"
     
+    require_tenant "$tenant"
     log_info "backup" "Disabling backup schedule" "$tenant"
     
     local tenant_dir="${TENANTS_DIR}/${tenant}"
-    if [ ! -d "$tenant_dir" ]; then
-        log_error "backup" "Tenant not found" "$tenant"
-        return 1
-    fi
     
     sed -i '/BACKUP_ENABLED=/d' "$tenant_dir/config.env"
     sed -i '/BACKUP_SCHEDULE=/d' "$tenant_dir/config.env"
     
-    log_audit "system" "backup_schedule_disabled" "$tenant" "{}"
+    log_audit "${AUDIT_USER:-system}" "backup_schedule_disabled" "$tenant" "{}"
     return 0
 }
 
@@ -289,20 +277,24 @@ backup_auto_run() {
         local tenant=$(basename "$tenant_dir")
         
         if [ -f "$tenant_dir/config.env" ]; then
-            unset BACKUP_ENABLED BACKUP_SCHEDULE
-            source "$tenant_dir/config.env"
+            load_tenant "$tenant"
             
             if [ "${BACKUP_ENABLED:-false}" = "true" ]; then
-                if backup_create "$tenant" "auto"; then
+                # In a subshell, because error() exits
+                if (backup_create "$tenant" "auto"); then
                     success=$((success + 1))
+                    alert_resolve "$tenant" "Backup failed"
                 else
                     failed=$((failed + 1))
+                    alert_create "critical" "Backup failed" \
+                        "The automatic backup of tenant ${tenant} failed" "$tenant" >/dev/null
                 fi
             fi
         fi
     done
     
-    log_info "backup" "Automated backup completed" "" "{\"success\":$success,\"failed\":$failed}"
+    log_info "backup" "Automated backup completed: $success successful, $failed failed"
+    [ "$failed" -eq 0 ]
 }
 
 backup_status_overview() {
@@ -321,8 +313,7 @@ backup_status_overview() {
             local last_backup="never"
             
             if [ -f "$tenant_dir/config.env" ]; then
-                unset BACKUP_ENABLED BACKUP_SCHEDULE
-                source "$tenant_dir/config.env"
+                load_tenant "$tenant"
                 enabled="${BACKUP_ENABLED:-false}"
                 schedule="${BACKUP_SCHEDULE:--}"
             fi
@@ -353,8 +344,7 @@ backup_status_overview() {
             local last_backup="never"
             
             if [ -f "$tenant_dir/config.env" ]; then
-                unset BACKUP_ENABLED BACKUP_SCHEDULE
-                source "$tenant_dir/config.env"
+                load_tenant "$tenant"
                 if [ "${BACKUP_ENABLED:-false}" = "true" ]; then
                     enabled="Yes"
                     enabled_icon="✓"
@@ -380,8 +370,7 @@ backup_enable_all() {
         local tenant=$(basename "$tenant_dir")
         
         if [ -f "$tenant_dir/config.env" ]; then
-            unset BACKUP_ENABLED BACKUP_SCHEDULE
-            source "$tenant_dir/config.env"
+            load_tenant "$tenant"
             
             if [ "${BACKUP_ENABLED:-false}" != "true" ]; then
                 if backup_schedule_enable "$tenant" "daily"; then

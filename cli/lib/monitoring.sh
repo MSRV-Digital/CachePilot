@@ -14,41 +14,7 @@
 # Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 #
 
-MONITORING_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 METRICS_DIR="${LOGS_DIR:-/var/log/cachepilot}/metrics"
-JSON_OUTPUT=${JSON_OUTPUT:-false}
-MONITORING_CONFIG="/etc/cachepilot/monitoring-config.yaml"
-
-get_redis_info() {
-    local tenant="$1"
-    local tenant_dir="${TENANTS_DIR}/${tenant}"
-    
-    if ! docker ps --format '{{.Names}}' | grep -q "^redis-${tenant}$"; then
-        return 1
-    fi
-    
-    source "${tenant_dir}/config.env"
-    
-    local security_mode="${SECURITY_MODE:-tls-only}"
-    local redis_cli_cmd="docker exec redis-${tenant} redis-cli"
-    
-    # Determine which port to use based on security mode
-    case "$security_mode" in
-        "tls-only"|"dual-mode")
-            # Use TLS connection on internal port 6380
-            redis_cli_cmd="$redis_cli_cmd -p 6380 --tls --cacert /certs/ca.crt --cert /certs/redis.crt --key /certs/redis.key"
-            ;;
-        "plain-only")
-            # Use plain-text connection on internal port 6379
-            redis_cli_cmd="$redis_cli_cmd -p 6379"
-            ;;
-    esac
-    
-    redis_cli_cmd="$redis_cli_cmd -a ${PASSWORD}"
-    
-    # Add 5 second timeout to prevent hanging
-    timeout 5 $redis_cli_cmd INFO 2>&1 | grep -v "Using a password"
-}
 
 show_tenant_status() {
     local tenant="$1"
@@ -56,9 +22,10 @@ show_tenant_status() {
     require_tenant "$tenant"
     
     local tenant_dir="${TENANTS_DIR}/${tenant}"
-    source "${tenant_dir}/config.env"
+    load_tenant "$tenant"
     
-    local port="${PORT_TLS:-${PORT:-}}"
+    local running_names
+    running_names="$(docker ps --format '{{.Names}}')"
     
     echo ""
     echo "=========================================="
@@ -66,7 +33,7 @@ show_tenant_status() {
     echo "=========================================="
     echo ""
     
-    if ! docker ps --format '{{.Names}}' | grep -q "^redis-${tenant}$"; then
+    if ! grep -qx "redis-${tenant}" <<< "$running_names"; then
         echo -e "Status: ${RED}STOPPED${NC}"
         return 0
     fi
@@ -76,11 +43,11 @@ show_tenant_status() {
     
     echo "Connection:"
     echo "  Host: ${INTERNAL_IP}"
-    echo "  Port: $port"
+    echo "  Port: $(tenant_port)"
     echo "  Created: $CREATED"
     echo ""
     
-    # docker stats takes 2 seconds, so the API skips it with --no-stats.
+    # docker stats takes 2 seconds, --no-stats skips it.
     local stats=""
     if [[ "$stats_mode" != "--no-stats" ]]; then
         stats=$(get_container_stats "$tenant" 2>/dev/null) || stats=""
@@ -100,46 +67,35 @@ show_tenant_status() {
         fi
     fi
     
-    local info=$(get_redis_info "$tenant")
-    if [[ $? -eq 0 ]]; then
-        local uptime=$(echo "$info" | grep "^uptime_in_seconds:" | cut -d: -f2 | tr -d '\r')
-        local clients=$(echo "$info" | grep "^connected_clients:" | cut -d: -f2 | tr -d '\r')
-        local used_memory=$(echo "$info" | grep "^used_memory:" | cut -d: -f2 | tr -d '\r')
-        local used_memory_peak=$(echo "$info" | grep "^used_memory_peak:" | cut -d: -f2 | tr -d '\r')
-        local total_commands=$(echo "$info" | grep "^total_commands_processed:" | cut -d: -f2 | tr -d '\r')
-        local keyspace_hits=$(echo "$info" | grep "^keyspace_hits:" | cut -d: -f2 | tr -d '\r')
-        local keyspace_misses=$(echo "$info" | grep "^keyspace_misses:" | cut -d: -f2 | tr -d '\r')
-        local evicted_keys=$(echo "$info" | grep "^evicted_keys:" | cut -d: -f2 | tr -d '\r')
-        local keys=$(echo "$info" | grep "^db0:" | grep -oP 'keys=\K[0-9]+' || echo "0")
+    if read_redis_info "$tenant"; then
+        local hits="${INFO[keyspace_hits]}" misses="${INFO[keyspace_misses]}"
         
         echo "Redis Statistics:"
-        echo "  Uptime: $(format_uptime $uptime)"
-        echo "  Connected Clients: $clients"
-        echo "  Total Keys: $keys"
-        echo "  Memory Used: $(format_bytes $used_memory)"
-        echo "  Memory Peak: $(format_bytes $used_memory_peak)"
+        echo "  Uptime: $(format_uptime "${INFO[uptime_in_seconds]}")"
+        echo "  Connected Clients: ${INFO[connected_clients]}"
+        echo "  Total Keys: ${INFO[keys]}"
+        echo "  Memory Used: $(format_bytes "${INFO[used_memory]}")"
+        echo "  Memory Peak: $(format_bytes "${INFO[used_memory_peak]}")"
         echo "  Memory Limit: ${MAXMEMORY}MB (Redis) / ${DOCKER_LIMIT}MB (Docker)"
-        echo "  Total Commands: $total_commands"
-        echo "  Keyspace Hits: $keyspace_hits"
-        echo "  Keyspace Misses: $keyspace_misses"
+        echo "  Total Commands: ${INFO[total_commands_processed]}"
+        echo "  Keyspace Hits: $hits"
+        echo "  Keyspace Misses: $misses"
         
-        if [[ $keyspace_hits -gt 0 ]] || [[ $keyspace_misses -gt 0 ]]; then
-            local total=$((keyspace_hits + keyspace_misses))
-            local hit_rate=$(awk "BEGIN {printf \"%.2f\", ($keyspace_hits / $total) * 100}")
-            echo "  Hit Rate: ${hit_rate}%"
+        if [[ $((hits + misses)) -gt 0 ]]; then
+            echo "  Hit Rate: $(awk "BEGIN {printf \"%.2f\", $hits / ($hits + $misses) * 100}")%"
         fi
         
-        echo "  Evicted Keys: $evicted_keys"
+        echo "  Evicted Keys: ${INFO[evicted_keys]}"
         echo ""
     fi
     
     local cert="${tenant_dir}/certs/redis.crt"
     if [[ -f "$cert" ]]; then
-        local days_left=$(check_cert_expiry "$cert")
-        local expiry=$(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2)
+        local days_left expiry
+        read -r days_left expiry <<< "$(cert_expiry "$cert")"
         
         echo "Certificate:"
-        echo "  Expires: $(date -d "$expiry" +%Y-%m-%d)"
+        echo "  Expires: $expiry"
         echo "  Days Left: $days_left"
         
         if [[ $days_left -lt 30 ]]; then
@@ -152,7 +108,7 @@ show_tenant_status() {
     
     if [[ -n "${INSIGHT_PORT:-}" ]] && [[ "${INSIGHT_PORT:-0}" != "0" ]]; then
         echo "RedisInsight:"
-        if docker ps --format '{{.Names}}' | grep -q "^nginx-${tenant}$"; then
+        if grep -qx "nginx-${tenant}" <<< "$running_names"; then
             echo -e "  Status: ${GREEN}ENABLED${NC}"
             echo "  Public URL: https://${SERVER_URL}:${INSIGHT_PORT}"
             echo "  Internal URL: https://${INTERNAL_IP}:${INSIGHT_PORT}"
@@ -177,12 +133,15 @@ list_all_tenants() {
     printf "%-20s %-8s %-8s %-15s %-15s %-12s %-10s %-10s %-10s\n" \
         "--------------------" "--------" "--------" "---------------" "---------------" "------------" "----------" "----------" "----------"
     
+    local running_names
+    running_names="$(docker ps --format '{{.Names}}')"
+    
     for tenant_dir in "${TENANTS_DIR}"/*; do
         if [[ -d "$tenant_dir" ]] && [[ -f "${tenant_dir}/config.env" ]]; then
             local tenant=$(basename "$tenant_dir")
-            source "${tenant_dir}/config.env"
+            load_tenant "$tenant"
             
-            local port="${PORT_TLS:-${PORT:-}}"
+            local port="$(tenant_port)"
             local status="STOPPED"
             local memory="-"
             local limit="${MAXMEMORY:-256}/${DOCKER_LIMIT:-512}MB"
@@ -191,25 +150,21 @@ list_all_tenants() {
             local uptime="-"
             local insight="-"
             
-            if docker ps --format '{{.Names}}' | grep -q "^redis-${tenant}$"; then
+            if grep -qx "redis-${tenant}" <<< "$running_names"; then
                 status="${GREEN}RUNNING${NC}"
                 
-                local info=$(get_redis_info "$tenant")
-                if [[ -n "$info" ]]; then
-                    local uptime_sec=$(echo "$info" | grep "^uptime_in_seconds:" | cut -d: -f2 | tr -d '\r')
-                    clients=$(echo "$info" | grep "^connected_clients:" | cut -d: -f2 | tr -d '\r')
-                    local used_mem=$(echo "$info" | grep "^used_memory:" | cut -d: -f2 | tr -d '\r')
-                    keys=$(echo "$info" | grep "^db0:" | grep -oP 'keys=\K[0-9]+' || echo "0")
-                    
-                    memory=$(format_bytes $used_mem)
-                    uptime=$(format_uptime $uptime_sec)
+                if read_redis_info "$tenant"; then
+                    clients="${INFO[connected_clients]}"
+                    keys="${INFO[keys]}"
+                    memory=$(format_bytes "${INFO[used_memory]}")
+                    uptime=$(format_uptime "${INFO[uptime_in_seconds]}")
                 fi
             else
                 status="${RED}STOPPED${NC}"
             fi
             
             if [[ -n "${INSIGHT_PORT:-}" ]] && [[ "${INSIGHT_PORT:-0}" != "0" ]]; then
-                if docker ps --format '{{.Names}}' | grep -q "^nginx-${tenant}$"; then
+                if grep -qx "nginx-${tenant}" <<< "$running_names"; then
                     insight="${GREEN}ON${NC}"
                 else
                     insight="${YELLOW}OFF${NC}"
@@ -224,165 +179,101 @@ list_all_tenants() {
     echo ""
 }
 
+# Adds up all tenants into the array TOTAL and fills TENANT_ROWS with
+# "name memory clients" for the running ones.
+declare -A TOTAL=()
+TENANT_ROWS=()
+collect_global_stats() {
+    TOTAL=([tenants]=0 [running]=0 [memory]=0 [clients]=0 [keys]=0 [commands]=0 [tls]=0 [plain]=0)
+    TENANT_ROWS=()
+    
+    local running_names tenant_dir tenant
+    running_names="$(docker ps --format '{{.Names}}')"
+    
+    for tenant_dir in "${TENANTS_DIR}"/*; do
+        [[ -f "$tenant_dir/config.env" ]] || continue
+        tenant=$(basename "$tenant_dir")
+        TOTAL[tenants]=$((TOTAL[tenants] + 1))
+        
+        load_tenant "$tenant"
+        [[ -z "${PORT_TLS:-${PORT:-}}" ]] || TOTAL[tls]=$((TOTAL[tls] + 1))
+        [[ -z "${PORT_PLAIN:-}" ]] || TOTAL[plain]=$((TOTAL[plain] + 1))
+        
+        grep -qx "redis-${tenant}" <<< "$running_names" || continue
+        TOTAL[running]=$((TOTAL[running] + 1))
+        read_redis_info "$tenant" || continue
+        
+        TOTAL[memory]=$((TOTAL[memory] + INFO[used_memory]))
+        TOTAL[clients]=$((TOTAL[clients] + INFO[connected_clients]))
+        TOTAL[keys]=$((TOTAL[keys] + INFO[keys]))
+        TOTAL[commands]=$((TOTAL[commands] + INFO[total_commands_processed]))
+        TENANT_ROWS+=("$tenant ${INFO[used_memory]} ${INFO[connected_clients]}")
+    done
+    
+    TOTAL[tls_ports]=$((${CONFIG_NETWORK[redis_tls_port_end]:-7599} - ${REDIS_PORT_START:-7300} + 1))
+    TOTAL[plain_ports]=$((${CONFIG_NETWORK[redis_port_end]:-7899} - ${CONFIG_NETWORK[redis_plain_port_start]:-7600} + 1))
+}
+
 show_global_stats() {
+    collect_global_stats
+    
     echo ""
     echo "=========================================="
     echo "Global Redis Statistics"
     echo "=========================================="
     echo ""
-    
-    local total_tenants=0
-    local running_tenants=0
-    local total_memory=0
-    local total_clients=0
-    local total_keys=0
-    
-    declare -A tenant_memory
-    declare -A tenant_clients
-    
-    for tenant_dir in "${TENANTS_DIR}"/*; do
-        if [[ -d "$tenant_dir" ]]; then
-            local tenant=$(basename "$tenant_dir")
-            total_tenants=$((total_tenants + 1))
-            
-            if docker ps --format '{{.Names}}' | grep -q "^redis-${tenant}$"; then
-                running_tenants=$((running_tenants + 1))
-                
-                local info=$(get_redis_info "$tenant")
-                if [[ -n "$info" ]]; then
-                    local used_mem=$(echo "$info" | grep "^used_memory:" | cut -d: -f2 | tr -d '\r')
-                    local clients=$(echo "$info" | grep "^connected_clients:" | cut -d: -f2 | tr -d '\r')
-                    local keys=$(echo "$info" | grep "^db0:" | grep -oP 'keys=\K[0-9]+' || echo "0")
-                    
-                    total_memory=$((total_memory + used_mem))
-                    total_clients=$((total_clients + clients))
-                    total_keys=$((total_keys + keys))
-                    
-                    tenant_memory[$tenant]=$used_mem
-                    tenant_clients[$tenant]=$clients
-                fi
-            fi
-        fi
-    done
-    
     echo "Overview:"
-    echo "  Total Tenants: $total_tenants"
-    echo "  Running: $running_tenants"
-    echo "  Stopped: $((total_tenants - running_tenants))"
-    echo "  Total Memory Used: $(format_bytes $total_memory)"
-    echo "  Total Clients: $total_clients"
-    echo "  Total Keys: $total_keys"
+    echo "  Total Tenants: ${TOTAL[tenants]}"
+    echo "  Running: ${TOTAL[running]}"
+    echo "  Stopped: $((TOTAL[tenants] - TOTAL[running]))"
+    echo "  Total Memory Used: $(format_bytes "${TOTAL[memory]}")"
+    echo "  Total Clients: ${TOTAL[clients]}"
+    echo "  Total Keys: ${TOTAL[keys]}"
     echo ""
     
-    set +u
-    if [[ $running_tenants -gt 0 ]] && [[ ${#tenant_memory[@]} -gt 0 ]]; then
-        set -u
+    local tenant mem clients
+    if [[ ${#TENANT_ROWS[@]} -gt 0 ]]; then
         echo "Top 10 Tenants by Memory Usage:"
         echo ""
         printf "%-20s %-15s %-12s\n" "TENANT" "MEMORY" "CLIENTS"
         printf "%-20s %-15s %-12s\n" "--------------------" "---------------" "------------"
-        
-        # Use array instead of while read to avoid subprocess blocking
-        local -a top_memory=()
-        for tenant in "${!tenant_memory[@]}"; do
-            top_memory+=("$tenant ${tenant_memory[$tenant]:-0} ${tenant_clients[$tenant]:-0}")
-        done
-        
-        IFS=$'\n' sorted_memory=($(printf '%s\n' "${top_memory[@]}" | sort -k2 -rn | head -10))
-        for line in "${sorted_memory[@]}"; do
-            read -r tenant mem clients <<< "$line"
-            printf "%-20s %-15s %-12s\n" "$tenant" "$(format_bytes ${mem:-0})" "${clients:-0}"
-        done
-        
+        while read -r tenant mem clients; do
+            printf "%-20s %-15s %-12s\n" "$tenant" "$(format_bytes "$mem")" "$clients"
+        done < <(printf '%s\n' "${TENANT_ROWS[@]}" | sort -k2,2rn | head -10)
         echo ""
-    fi
-    
-    set +u
-    if [[ $running_tenants -gt 0 ]] && [[ ${#tenant_clients[@]} -gt 0 ]]; then
-        set -u
+        
         echo "Top 10 Tenants by Client Connections:"
         echo ""
         printf "%-20s %-12s %-15s\n" "TENANT" "CLIENTS" "MEMORY"
         printf "%-20s %-12s %-15s\n" "--------------------" "------------" "---------------"
-        
-        # Use array instead of while read to avoid subprocess blocking
-        local -a top_clients=()
-        for tenant in "${!tenant_clients[@]}"; do
-            top_clients+=("$tenant ${tenant_clients[$tenant]:-0} ${tenant_memory[$tenant]:-0}")
-        done
-        
-        IFS=$'\n' sorted_clients=($(printf '%s\n' "${top_clients[@]}" | sort -k2 -rn | head -10))
-        for line in "${sorted_clients[@]}"; do
-            read -r tenant clients mem <<< "$line"
-            printf "%-20s %-12s %-15s\n" "$tenant" "${clients:-0}" "$(format_bytes ${mem:-0})"
-        done
-        
+        while read -r tenant mem clients; do
+            printf "%-20s %-12s %-15s\n" "$tenant" "$clients" "$(format_bytes "$mem")"
+        done < <(printf '%s\n' "${TENANT_ROWS[@]}" | sort -k3,3rn | head -10)
         echo ""
     fi
     
-    local available_ports=$((100 - total_tenants))
     echo "Capacity:"
-    echo "  Available Ports: $available_ports / 100"
-    echo "  Port Range: 7300-7399"
+    echo "  TLS Ports Used: ${TOTAL[tls]} / ${TOTAL[tls_ports]}"
+    echo "  Plain-Text Ports Used: ${TOTAL[plain]} / ${TOTAL[plain_ports]}"
     echo ""
 }
 
 show_global_stats_json() {
-    local total_tenants=0
-    local running_tenants=0
-    local total_memory=0
-    local total_clients=0
-    local total_keys=0
-    local total_commands=0
-    
-    # Count total tenants quickly from directory
-    for tenant_dir in "${TENANTS_DIR}"/*; do
-        if [ -d "${tenant_dir}" ]; then
-            total_tenants=$((total_tenants + 1))
-        fi
-    done
-    
-    # Get running tenant count from docker (FAST)
-    running_tenants=$(docker ps --filter "name=redis-" --format "{{.Names}}" | grep -c "^redis-" || echo "0")
-    
-    # Use docker stats for memory (single fast call, no Redis connection needed)
-    if [ $running_tenants -gt 0 ]; then
-        # Get memory stats from docker (much faster than redis-cli INFO)
-        while IFS= read -r line; do
-            if [[ "$line" =~ redis- ]]; then
-                # Extract memory from docker stats format like "123.4MiB / 512MiB"
-                local mem_str=$(echo "$line" | awk '{print $4}')
-                # Convert to bytes (handle MiB/GiB)
-                if [[ "$mem_str" =~ ([0-9.]+)MiB ]]; then
-                    local mem_mib="${BASH_REMATCH[1]}"
-                    local mem_bytes=$(awk "BEGIN {printf \"%.0f\", $mem_mib * 1024 * 1024}")
-                    total_memory=$((total_memory + mem_bytes))
-                elif [[ "$mem_str" =~ ([0-9.]+)GiB ]]; then
-                    local mem_gib="${BASH_REMATCH[1]}"
-                    local mem_bytes=$(awk "BEGIN {printf \"%.0f\", $mem_gib * 1024 * 1024 * 1024}")
-                    total_memory=$((total_memory + mem_bytes))
-                fi
-            fi
-        done < <(docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}" 2>/dev/null | grep "redis-")
-    fi
-    
-    local timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+    collect_global_stats
     
     cat <<EOF
 {
-  "timestamp": "${timestamp}",
-  "total_tenants": ${total_tenants},
-  "running_tenants": ${running_tenants},
-  "stopped_tenants": $((total_tenants - running_tenants)),
-  "total_memory_used": ${total_memory},
-  "total_clients": ${total_clients},
-  "total_keys": ${total_keys},
-  "total_commands": ${total_commands},
-  "available_ports": $((100 - total_tenants))
+  "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
+  "total_tenants": ${TOTAL[tenants]},
+  "running_tenants": ${TOTAL[running]},
+  "stopped_tenants": $((TOTAL[tenants] - TOTAL[running])),
+  "total_memory_used": ${TOTAL[memory]},
+  "total_clients": ${TOTAL[clients]},
+  "total_keys": ${TOTAL[keys]},
+  "total_commands": ${TOTAL[commands]},
+  "available_ports": $((TOTAL[tls_ports] - TOTAL[tls]))
 }
 EOF
-    
-    return 0
 }
 
 collect_tenant_metrics() {
@@ -403,38 +294,25 @@ collect_tenant_metrics() {
         return 1
     fi
     
-    if ! docker ps --format '{{.Names}}' | grep -q "^redis-${tenant}$"; then
+    if ! tenant_running "${tenant}"; then
         log_debug "monitoring" "Tenant not running, skipping metric collection" "${tenant}"
         return 0
     fi
     
-    local info=$(get_redis_info "${tenant}")
-    if [ -z "${info}" ]; then
+    if ! read_redis_info "${tenant}"; then
         log_warn "monitoring" "Failed to get Redis info for metric collection" "${tenant}"
         return 1
     fi
     
     local timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-    local epoch=$(date +%s)
-    
-    local memory_used=$(echo "${info}" | grep "^used_memory:" | cut -d: -f2 | tr -d '\r')
-    local memory_peak=$(echo "${info}" | grep "^used_memory_peak:" | cut -d: -f2 | tr -d '\r')
-    local clients=$(echo "${info}" | grep "^connected_clients:" | cut -d: -f2 | tr -d '\r')
-    local commands=$(echo "${info}" | grep "^total_commands_processed:" | cut -d: -f2 | tr -d '\r')
-    local keyspace_hits=$(echo "${info}" | grep "^keyspace_hits:" | cut -d: -f2 | tr -d '\r')
-    local keyspace_misses=$(echo "${info}" | grep "^keyspace_misses:" | cut -d: -f2 | tr -d '\r')
-    local evicted_keys=$(echo "${info}" | grep "^evicted_keys:" | cut -d: -f2 | tr -d '\r')
-    local expired_keys=$(echo "${info}" | grep "^expired_keys:" | cut -d: -f2 | tr -d '\r')
-    
-    local date_str=$(date +%Y-%m-%d)
-    local metrics_file="${METRICS_DIR}/${tenant}_${date_str}.jsonl"
+    local metrics_file="${METRICS_DIR}/${tenant}_$(date +%Y-%m-%d).jsonl"
     
     cat <<EOF >> "${metrics_file}"
-{"timestamp":"${timestamp}","epoch":${epoch},"tenant":"${tenant}","memory_used":${memory_used},"memory_peak":${memory_peak},"clients":${clients},"commands":${commands},"keyspace_hits":${keyspace_hits},"keyspace_misses":${keyspace_misses},"evicted_keys":${evicted_keys},"expired_keys":${expired_keys}}
+{"timestamp":"${timestamp}","epoch":$(date +%s),"tenant":"${tenant}","memory_used":${INFO[used_memory]},"memory_peak":${INFO[used_memory_peak]},"clients":${INFO[connected_clients]},"commands":${INFO[total_commands_processed]},"keyspace_hits":${INFO[keyspace_hits]},"keyspace_misses":${INFO[keyspace_misses]},"evicted_keys":${INFO[evicted_keys]},"expired_keys":${INFO[expired_keys]}}
 EOF
     
     log_debug "monitoring" "Metrics collected successfully" "${tenant}"
-    check_tenant_thresholds "${tenant}" "${info}"
+    check_tenant_thresholds "${tenant}"
     
     return 0
 }
@@ -458,46 +336,40 @@ collect_all_metrics() {
     done
     
     log_info "monitoring" "Metric collection completed" "" "{\"collected\":${collected},\"failed\":${failed}}"
-    return 0
+    [ "${failed}" -eq 0 ]
 }
 
+# Opens, updates or closes the alerts for one value of a tenant.
+check_threshold() {
+    local tenant="$1" title="$2" value="$3" warning="$4" critical="$5" message="$6"
+    
+    if [ "$value" -ge "$critical" ]; then
+        alert_create "critical" "${title} critical" "$message" "$tenant" >/dev/null
+        alert_resolve "$tenant" "${title} high"
+    elif [ "$value" -ge "$warning" ]; then
+        alert_create "warning" "${title} high" "$message" "$tenant" >/dev/null
+        alert_resolve "$tenant" "${title} critical"
+    else
+        alert_resolve "$tenant" "${title} high"
+        alert_resolve "$tenant" "${title} critical"
+    fi
+}
+
+# Uses the INFO array that read_redis_info filled.
 check_tenant_thresholds() {
     local tenant="$1"
-    local info="$2"
+    local maxmemory
+    maxmemory="$(tenant_value "$tenant" MAXMEMORY)"
+    load_monitoring_config
     
-    if [ -z "${tenant}" ] || [ -z "${info}" ]; then
-        return 0
-    fi
+    local percent=$((INFO[used_memory] * 100 / (maxmemory * 1024 * 1024)))
+    check_threshold "$tenant" "Memory usage" "$percent" \
+        "${MEMORY_WARNING_PERCENT:-85}" "${MEMORY_CRITICAL_PERCENT:-95}" \
+        "Tenant ${tenant} memory usage at ${percent}%"
     
-    local tenant_dir="${TENANTS_DIR}/${tenant}"
-    source "${tenant_dir}/config.env"
-    
-    local used_memory=$(echo "${info}" | grep "^used_memory:" | cut -d: -f2 | tr -d '\r')
-    if [ -n "${used_memory}" ] && [ -n "${MAXMEMORY}" ]; then
-        local max_memory_bytes=$((MAXMEMORY * 1024 * 1024))
-        local usage_percent=$((used_memory * 100 / max_memory_bytes))
-        
-        if [ ${usage_percent} -ge ${MEMORY_CRITICAL_PERCENT:-95} ]; then
-            alert_create "critical" "Memory usage critical" \
-                "Tenant ${tenant} memory usage at ${usage_percent}%" "${tenant}" >/dev/null 2>&1
-        elif [ ${usage_percent} -ge ${MEMORY_WARNING_PERCENT:-85} ]; then
-            alert_create "warning" "Memory usage high" \
-                "Tenant ${tenant} memory usage at ${usage_percent}%" "${tenant}" >/dev/null 2>&1
-        fi
-    fi
-    
-    local clients=$(echo "${info}" | grep "^connected_clients:" | cut -d: -f2 | tr -d '\r')
-    if [ -n "${clients}" ]; then
-        if [ ${clients} -ge 950 ]; then
-            alert_create "critical" "Client connections critical" \
-                "Tenant ${tenant} has ${clients} connected clients" "${tenant}" >/dev/null 2>&1
-        elif [ ${clients} -ge 900 ]; then
-            alert_create "warning" "Client connections high" \
-                "Tenant ${tenant} has ${clients} connected clients" "${tenant}" >/dev/null 2>&1
-        fi
-    fi
-    
-    return 0
+    check_threshold "$tenant" "Client connections" "${INFO[connected_clients]}" \
+        "${CLIENTS_WARNING:-900}" "${CLIENTS_CRITICAL:-950}" \
+        "Tenant ${tenant} has ${INFO[connected_clients]} connected clients"
 }
 
 cleanup_old_metrics() {
@@ -528,7 +400,6 @@ cleanup_old_metrics() {
     return 0
 }
 
-export -f get_redis_info
 export -f show_tenant_status
 export -f list_all_tenants
 export -f show_global_stats

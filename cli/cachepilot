@@ -86,9 +86,9 @@ show_version_detailed() {
         
         local changes=$(git status --short | wc -l)
         if [ "$changes" -gt 0 ]; then
-            echo "  Status:      ${YELLOW}${changes} file(s) modified${NC}"
+            echo -e "  Status:      ${YELLOW}${changes} file(s) modified${NC}"
         else
-            echo "  Status:      ${GREEN}Clean${NC}"
+            echo -e "  Status:      ${GREEN}Clean${NC}"
         fi
     else
         echo ""
@@ -201,7 +201,7 @@ Monitoring & Statistics:
   status <tenant> [--no-stats]    Show instance status and statistics
   list                            List all instances with statistics
   stats                           Show global statistics and top consumers
-  logs <tenant> [lines]           Show container logs
+  logs <tenant> [lines] [-f]      Show container logs, -f keeps following
   health                          Check system health status
   alerts                          List active alerts
 
@@ -279,9 +279,10 @@ main() {
     local command="$1"
     shift
     
+    # "rm" and "restore" lock after their question, unless they do not ask
     case "$command" in
-        new|rm|start|stop|restart|set-mem|set-access|rotate|update|renew-certs|handover|\
-        backup|restore|backup-enable|backup-disable|backup-enable-all|insight-enable|insight-disable)
+        new|start|stop|restart|set-mem|set-access|rotate|update|renew-certs|handover|\
+        backup|backup-enable|backup-disable|backup-enable-all|insight-enable|insight-disable)
             lock_changes
             ;;
     esac
@@ -312,11 +313,6 @@ main() {
             list_all_tenants
             ;;
         stats)
-            if [[ "$(type -t show_global_stats_json)" != "function" ]]; then
-                echo "Error: show_global_stats_json function not available" >&2
-                exit 1
-            fi
-            
             if [[ "${1:-}" == "--json" ]]; then
                 show_global_stats_json
             else
@@ -363,6 +359,7 @@ Valid modes: tls-only, dual-mode, plain-only"
             ;;
         rm)
             [[ $# -lt 1 ]] && error "Usage: cachepilot rm <tenant> [--force]"
+            [[ "${2:-}" != "--force" ]] || lock_changes
             remove_tenant "$@"
             ;;
         handover)
@@ -370,9 +367,8 @@ Valid modes: tls-only, dual-mode, plain-only"
             generate_handover "$1"
             ;;
         logs)
-            [[ $# -lt 1 ]] && error "Usage: cachepilot logs <tenant> [lines]"
-            local lines="${2:-50}"
-            show_logs "$1" "$lines"
+            [[ $# -lt 1 ]] && error "Usage: cachepilot logs <tenant> [lines] [-f]"
+            show_logs "$@"
             ;;
         backup)
             [[ $# -lt 1 ]] && error "Usage: cachepilot backup <tenant>"
@@ -386,6 +382,7 @@ Valid modes: tls-only, dual-mode, plain-only"
             ;;
         restore)
             [[ $# -lt 2 ]] && error "Usage: cachepilot restore <tenant> <backup_file>"
+            require_tenant "$1"
             backup_init
             if [[ "${3:-}" != "--yes" ]]; then
                 warn "This will overwrite current data for $1"
@@ -395,6 +392,7 @@ Valid modes: tls-only, dual-mode, plain-only"
                     exit 0
                 fi
             fi
+            lock_changes
             if backup_restore "$1" "$2"; then
                 success "Restore completed for $1"
             else
@@ -457,7 +455,6 @@ Valid modes: tls-only, dual-mode, plain-only"
             show_redisinsight_status "$1"
             ;;
         health)
-            health_init > /dev/null 2>&1
             local health_json=$(health_check_system 2>/dev/null)
             
             if [[ "${1:-}" == "--json" ]]; then

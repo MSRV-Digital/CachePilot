@@ -27,7 +27,7 @@ parse_yaml() {
     local prefix="$2"
     local s='[[:space:]]*'
     local w='[a-zA-Z0-9_]*'
-    local fs=$(echo @|tr @ '\034')
+    local fs=$'\034'
     
     sed -ne "s|^\($s\):|\1|" \
          -e "s|^\($s\)\($w\)$s:${s}[\"']\(.*\)[\"']$s\$|\1$fs\2$fs\3|p" \
@@ -56,7 +56,7 @@ load_system_config() {
         return 1
     fi
     
-    eval $(parse_yaml "$config_file" "CONFIG_")
+    eval "$(parse_yaml "$config_file" "CONFIG_")"
     
     CONFIG_PATHS[base_dir]="${CONFIG_paths_base_dir}"
     CONFIG_PATHS[tenants_dir]="${CONFIG_paths_tenants_dir}"
@@ -131,31 +131,40 @@ load_system_config() {
     CERT_CITY="${CONFIG_CERTS[city]}"
     CERT_VALIDITY_DAYS="${CONFIG_CERTS[validity_days]}"
     
+    # The shipped template has placeholders, which must not reach customers.
+    if [[ -z "$ORGANIZATION" || "$ORGANIZATION" == "Your Organization" ]]; then
+        ORGANIZATION="MSRV Digital"
+        CONTACT_NAME="Patrick Schlesinger"
+        CONTACT_EMAIL="cachepilot@msrv-digital.de"
+        CONTACT_WEB="https://msrv-digital.de"
+    fi
+    
     return 0
 }
 
-load_paths_from_config() {
-    local config_file="${CONFIG_FILE:-/etc/cachepilot/system.yaml}"
+# Reads thresholds and notification settings. Older docs named the notification
+# keys email_enabled, email_to and so on, below "notifications:".
+load_monitoring_config() {
+    local config_file="${CONFIG_DIR:-/etc/cachepilot}/monitoring-config.yaml"
+    [[ -z "${MONITORING_CONFIG_LOADED:-}" && -f "$config_file" ]] || return 0
+    MONITORING_CONFIG_LOADED=true
     
-    if [[ ! -f "$config_file" ]]; then
-        echo "ERROR: Configuration file not found: $config_file" >&2
-        return 1
-    fi
+    eval "$(parse_yaml "$config_file" "MON_")"
     
-    eval $(parse_yaml "$config_file" "CONFIG_")
+    DISK_SPACE_WARNING_PERCENT="${MON_disk_space_warning_percent:-80}"
+    DISK_SPACE_CRITICAL_PERCENT="${MON_disk_space_critical_percent:-90}"
+    CERT_EXPIRY_WARNING_DAYS="${MON_certificates_warning_days:-30}"
+    CERT_EXPIRY_CRITICAL_DAYS="${MON_certificates_critical_days:-7}"
+    MEMORY_WARNING_PERCENT="${MON_memory_warning_percent:-85}"
+    MEMORY_CRITICAL_PERCENT="${MON_memory_critical_percent:-95}"
+    CLIENTS_WARNING="${MON_redis_max_clients_warning:-900}"
+    CLIENTS_CRITICAL="${MON_redis_max_clients_critical:-950}"
     
-    export BASE_DIR="${BASE_DIR:-${CONFIG_paths_base_dir:-/opt/cachepilot}}"
-    export TENANTS_DIR="${TENANTS_DIR:-${CONFIG_paths_tenants_dir:-/var/cachepilot/tenants}}"
-    export CA_DIR="${CA_DIR:-${CONFIG_paths_ca_dir:-/var/cachepilot/ca}}"
-    export BACKUPS_DIR="${BACKUPS_DIR:-${CONFIG_paths_backups_dir:-/var/cachepilot/backups}}"
-    export LOGS_DIR="${LOGS_DIR:-${CONFIG_paths_logs_dir:-/var/log/cachepilot}}"
-    export CLI_DIR="${CLI_DIR:-${CONFIG_paths_cli_dir:-/opt/cachepilot/cli}}"
-    export API_DIR="${API_DIR:-${CONFIG_paths_api_dir:-/opt/cachepilot/api}}"
-    export FRONTEND_DIR="${FRONTEND_DIR:-${CONFIG_paths_frontend_dir:-/opt/cachepilot/frontend}}"
-    export CONFIG_DIR="${CONFIG_DIR:-${CONFIG_paths_config_dir:-/etc/cachepilot}}"
-    export SCRIPTS_DIR="${SCRIPTS_DIR:-${CONFIG_paths_scripts_dir:-/opt/cachepilot/scripts}}"
-    
-    return 0
+    EMAIL_ENABLED="${MON_notifications_email_enabled:-${MON_email_enabled:-false}}"
+    EMAIL_FROM="${MON_notifications_email_from:-${MON_email_from:-cachepilot@localhost}}"
+    EMAIL_TO="${MON_notifications_email_to:-${MON_email_to:-}}"
+    WEBHOOK_ENABLED="${MON_notifications_webhook_enabled:-${MON_webhook_enabled:-false}}"
+    WEBHOOK_URL="${MON_notifications_webhook_url:-${MON_webhook_url:-}}"
 }
 
 load_system_config
@@ -220,9 +229,10 @@ validate_tenant_name() {
     esac
 }
 
+# An empty name or one with a slash would point at other folders, which "rm" deletes.
 tenant_exists() {
     local tenant="$1"
-    [[ -d "${TENANTS_DIR}/${tenant}" ]]
+    [[ "$tenant" =~ ^[a-z0-9][a-z0-9-]{0,62}$ && -d "${TENANTS_DIR}/${tenant}" ]]
 }
 
 require_tenant() {
@@ -230,6 +240,31 @@ require_tenant() {
     if ! tenant_exists "$tenant"; then
         error "Tenant '$tenant' does not exist"
     fi
+}
+
+# Loads config.env into shell variables. Optional keys are cleared first, or a
+# tenant without them would get the values of the tenant loaded before.
+load_tenant() {
+    unset SECURITY_MODE PERSISTENCE_MODE PORT PORT_TLS PORT_PLAIN \
+        INSIGHT_PORT INSIGHT_USER INSIGHT_PASS BACKUP_ENABLED BACKUP_SCHEDULE
+    source "${TENANTS_DIR}/$1/config.env"
+}
+
+# Port customers use. A plain-only tenant can keep a reserved TLS port.
+tenant_port() {
+    if [[ "${SECURITY_MODE:-tls-only}" == "plain-only" ]]; then
+        echo "${PORT_PLAIN:-}"
+    else
+        echo "${PORT_TLS:-${PORT:-}}"
+    fi
+}
+
+# Sets a key in config.env, also if older tenants lack it or have it twice.
+set_tenant_value() {
+    local file="${TENANTS_DIR}/$1/config.env"
+    { grep -v "^$2=" "$file"; echo "$2=$3"; } > "$file.new"
+    chmod --reference="$file" "$file.new"
+    mv "$file.new" "$file"
 }
 
 # Get next available TLS port from the TLS range (7300-7599 by default)

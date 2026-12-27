@@ -27,7 +27,7 @@ api_start() {
         if systemctl is-active --quiet ${API_SERVICE}; then
             success "API service started successfully"
             echo "  Access API: http://localhost:8000"
-            echo "  Documentation: http://localhost:8000/docs"
+            echo "  Documentation: http://localhost:8000/api/docs (only with debug: true in api.yaml)"
         else
             error "Failed to start API service"
         fi
@@ -77,8 +77,7 @@ api_status() {
         echo "Service Details:"
         echo "  Status: Active"
         echo "  URL: http://localhost:8000"
-        echo "  Documentation: http://localhost:8000/docs"
-        echo "  ReDoc: http://localhost:8000/redoc"
+        echo "  Documentation: http://localhost:8000/api/docs (only with debug: true in api.yaml)"
         echo ""
         
         local key_count=$(cat "${API_KEY_FILE}" 2>/dev/null | jq 'length' 2>/dev/null || echo "0")
@@ -103,12 +102,14 @@ api_logs() {
     journalctl -u ${API_SERVICE} -n ${lines} --no-pager
 }
 
+check_key_name() {
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._\ -]{0,63}$ ]] ||
+        error "Invalid key name. Use up to 64 letters, digits, spaces, dots, dashes and underscores."
+}
+
 api_key_generate() {
     local key_name="$1"
-    
-    if [ -z "${key_name}" ]; then
-        error "Usage: cachepilot api key generate <name>"
-    fi
+    check_key_name "$key_name"
     
     log_info "api" "Generating new API key" "" "{\"key_name\":\"${key_name}\"}"
     
@@ -118,7 +119,7 @@ api_key_generate() {
     
     mkdir -p "$(dirname "${API_KEY_FILE}")"
     if [ ! -f "${API_KEY_FILE}" ]; then
-        echo "{}" > "${API_KEY_FILE}"
+        (umask 077; echo "{}" > "${API_KEY_FILE}")
     fi
     
     if [ -d "${CACHEPILOT_DIR}/venv" ] && [ -f "${CACHEPILOT_DIR}/venv/bin/python" ]; then
@@ -128,15 +129,13 @@ api_key_generate() {
     fi
     
     cd "${CACHEPILOT_DIR}"
-    local API_KEY=$($PYTHON -c "
+    local API_KEY
+    if ! API_KEY=$($PYTHON -c "
 import sys
-sys.path.insert(0, '${CACHEPILOT_DIR}')
+sys.path.insert(0, sys.argv[1])
 from api.auth import api_key_manager
-key = api_key_manager.generate_key('${key_name}', ['*'])
-print(key)
-" 2>/dev/null)
-    
-    if [ -z "${API_KEY}" ]; then
+print(api_key_manager.generate_key(sys.argv[2], ['*']))
+" "${CACHEPILOT_DIR}" "${key_name}") || [ -z "${API_KEY}" ]; then
         error "Failed to generate API key"
     fi
     
@@ -187,18 +186,12 @@ try:
         print('No API keys found.')
         sys.exit(0)
     
-    print('Key Name          Created                  Last Used                Requests')
-    print('----------------- ------------------------ ------------------------ --------')
+    print('Key Name          Created')
+    print('----------------- -------------------')
     for key_hash, data in keys.items():
         name = data.get('name', 'unknown').ljust(17)
         created = datetime.fromtimestamp(data.get('created', 0)).strftime('%Y-%m-%d %H:%M:%S')
-        last_used = data.get('last_used')
-        if last_used:
-            last_used = datetime.fromtimestamp(last_used).strftime('%Y-%m-%d %H:%M:%S')
-        else:
-            last_used = 'Never'.ljust(24)
-        requests = str(data.get('request_count', 0))
-        print(f'{name} {created} {last_used} {requests}')
+        print(f'{name} {created}')
     
     print('')
     print('Note: Actual API key values are not shown (only hashes are stored).')
@@ -216,61 +209,21 @@ except Exception as e:
 api_key_revoke() {
     local key_name="$1"
     
-    if [ -z "${key_name}" ]; then
-        error "Usage: cachepilot api key revoke <name>"
-    fi
-    
     log_info "api" "Revoking API key" "" "{\"key_name\":\"${key_name}\"}"
     
-    if [ ! -f "${API_KEY_FILE}" ]; then
-        error "No API keys found"
+    [ -f "${API_KEY_FILE}" ] || error "No API keys found"
+    
+    if ! jq -e --arg name "${key_name}" 'any(.[]; .name == $name)' "${API_KEY_FILE}" >/dev/null; then
+        error "API key '${key_name}' not found"
     fi
     
-    local temp_file="${API_KEY_FILE}.tmp"
+    (umask 077; jq --arg name "${key_name}" 'map_values(select(.name != $name))' "${API_KEY_FILE}" > "${API_KEY_FILE}.tmp") ||
+        error "Failed to revoke API key"
+    mv "${API_KEY_FILE}.tmp" "${API_KEY_FILE}"
     
-    if command -v python3 >/dev/null 2>&1; then
-        python3 -c "
-import json
-import sys
-
-try:
-    with open('${API_KEY_FILE}', 'r') as f:
-        keys = json.load(f)
-    
-    found = False
-    new_keys = {}
-    for key_hash, data in keys.items():
-        if data.get('name') != '${key_name}':
-            new_keys[key_hash] = data
-        else:
-            found = True
-    
-    if found:
-        with open('${temp_file}', 'w') as f:
-            json.dump(new_keys, f, indent=2)
-        sys.exit(0)
-    else:
-        sys.exit(1)
-except Exception as e:
-    print(f'Error: {e}', file=sys.stderr)
-    sys.exit(2)
-"
-        local result=$?
-        
-        if [ $result -eq 0 ]; then
-            chmod 600 "${temp_file}"
-            mv "${temp_file}" "${API_KEY_FILE}"
-            success "API key '${key_name}' revoked successfully"
-            echo "The key will be automatically invalidated within 30 seconds."
-            log_audit "system" "api_key_revoked" "system" "{\"key_name\":\"${key_name}\"}"
-        elif [ $result -eq 1 ]; then
-            error "API key '${key_name}' not found"
-        else
-            error "Failed to revoke API key"
-        fi
-    else
-        error "Python 3 is required for key revocation"
-    fi
+    success "API key '${key_name}' revoked successfully"
+    echo "The key will be automatically invalidated within 30 seconds."
+    log_audit "system" "api_key_revoked" "system" "{\"key_name\":\"${key_name}\"}"
 }
 
 api_command() {

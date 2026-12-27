@@ -174,8 +174,7 @@ EOF
 write_tenant_compose() {
     local tenant="$1"
     
-    unset INSIGHT_PORT INSIGHT_USER INSIGHT_PASS
-    source "${TENANTS_DIR}/${tenant}/config.env"
+    load_tenant "$tenant"
     
     create_docker_compose "$tenant" "${PORT_TLS:-${PORT:-}}" "$PASSWORD" "$MAXMEMORY" \
         "$DOCKER_LIMIT" "${SECURITY_MODE:-tls-only}" "${PORT_PLAIN:-}" "${INSIGHT_PORT:-0}"
@@ -335,7 +334,8 @@ tenant_running() {
     docker ps --format '{{.Names}}' | grep -qx "redis-$1"
 }
 
-# Runs redis-cli inside the tenant container, using the port of its mode.
+# Runs redis-cli inside the tenant container, using the port of its mode. Set
+# REDIS_TIMEOUT for quick reads, so one hanging tenant cannot block the others.
 redis_exec() {
     local tenant="$1"
     shift
@@ -346,7 +346,21 @@ redis_exec() {
     fi
     
     REDISCLI_AUTH="$(tenant_value "$tenant" PASSWORD)" \
-        docker exec -e REDISCLI_AUTH "redis-${tenant}" redis-cli "${args[@]}" "$@"
+        ${REDIS_TIMEOUT:+timeout "$REDIS_TIMEOUT"} docker exec -e REDISCLI_AUTH "redis-${tenant}" redis-cli "${args[@]}" "$@"
+}
+
+# Reads Redis INFO into the array INFO. Fails if the tenant does not answer.
+declare -A INFO=()
+read_redis_info() {
+    local key value
+    INFO=()
+    while IFS=: read -r key value; do
+        [[ -z "$key" || "$key" == \#* || "$key" == $'\r' ]] || INFO[$key]="${value%$'\r'}"
+    done < <(REDIS_TIMEOUT=5 redis_exec "$1" INFO 2>/dev/null)
+    
+    [[ -n "${INFO[used_memory]:-}" ]] || return 1
+    INFO[keys]=0
+    [[ ! "${INFO[db0]:-}" =~ ^keys=([0-9]+) ]] || INFO[keys]="${BASH_REMATCH[1]}"
 }
 
 # Writes the data of a running tenant to data/dump.rdb. Redis loads that file at

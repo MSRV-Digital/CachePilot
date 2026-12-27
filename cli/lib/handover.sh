@@ -11,19 +11,22 @@ generate_handover() {
     local handover_dir="${tenant_dir}/handover"
     local temp_dir="${handover_dir}/temp"
     
-    source "${tenant_dir}/config.env"
+    load_tenant "$tenant"
     
     INSIGHT_PORT="${INSIGHT_PORT:-0}"
-    INSIGHT_USER="${INSIGHT_USER:-}"
-    INSIGHT_PASS="${INSIGHT_PASS:-}"
     SECURITY_MODE="${SECURITY_MODE:-tls-only}"
     PORT_TLS="${PORT_TLS:-${PORT:-}}"
     PORT_PLAIN="${PORT_PLAIN:-}"
     
+    local insight_redis_port=6380
+    [[ "$SECURITY_MODE" != "plain-only" ]] || insight_redis_port=6379
+    
     rm -rf "$temp_dir"
     mkdir -p "$temp_dir"
     
-    cp "${CA_DIR}/ca.crt" "${temp_dir}/redis-ca.pem"
+    if [[ "$SECURITY_MODE" != "plain-only" ]]; then
+        cp "${CA_DIR}/ca.crt" "${temp_dir}/redis-ca.pem"
+    fi
     
     cat > "${temp_dir}/credentials.txt" << EOF
 Redis Connection Details
@@ -76,27 +79,31 @@ Tenant: $tenant
 
 Contact:
 --------
-MSRV Digital
-Patrick Schlesinger
-Mail: cachepilot@msrv-digital.de
-Web: https://msrv-digital.de
+${ORGANIZATION}
+${CONTACT_NAME}
+Mail: ${CONTACT_EMAIL}
+Web: ${CONTACT_WEB}
 
 RedisInsight:
 -------------
 Status: $(if [[ -n "${INSIGHT_PORT}" ]] && [[ "${INSIGHT_PORT}" != "0" ]]; then echo "Enabled"; else echo "Disabled"; fi)
-$(if [[ -n "${INSIGHT_PORT}" ]] && [[ "${INSIGHT_PORT}" != "0" ]]; then echo "Public URL: https://${SERVER_URL}:${INSIGHT_PORT}"; echo "Internal URL: https://${INTERNAL_IP}:${INSIGHT_PORT}"; echo "Username: ${INSIGHT_USER:-admin}"; echo "Password: ${INSIGHT_PASS}"; echo ""; echo "Redis Host (in RedisInsight): redis-${tenant}"; echo "Redis Port (in RedisInsight): 6379"; echo "Redis Password: Use the password above"; echo "Note: Accept the self-signed certificate warning in your browser"; fi)
+$(if [[ -n "${INSIGHT_PORT}" ]] && [[ "${INSIGHT_PORT}" != "0" ]]; then echo "Public URL: https://${SERVER_URL}:${INSIGHT_PORT}"; echo "Internal URL: https://${INTERNAL_IP}:${INSIGHT_PORT}"; echo "Username: ${INSIGHT_USER:-admin}"; echo "Password: ${INSIGHT_PASS}"; echo ""; echo "Redis Host (in RedisInsight): redis-${tenant}"; echo "Redis Port (in RedisInsight): ${insight_redis_port}"; echo "Redis Password: Use the password above"; echo "Note: Accept the self-signed certificate warning in your browser"; fi)
 EOF
     
-    cat > "${temp_dir}/README.md" << EOF
+    {
+        cat << EOF
 # Redis Connection Setup
 
 ## Files Included
 
-- redis-ca.pem - TLS CA certificate
+$([[ "$SECURITY_MODE" == "plain-only" ]] || echo "- redis-ca.pem - TLS CA certificate")
 - credentials.txt - Connection details and password
 - README.md - This file
 
-## WordPress Setup (TLS Mode)
+EOF
+        if [[ "$SECURITY_MODE" != "plain-only" ]]; then
+            cat << EOF
+## WordPress Setup (TLS)
 
 ### 1. Install Plugin
 Install "Redis Object Cache" plugin from wordpress.org
@@ -128,31 +135,43 @@ define('WP_REDIS_SSL_CONTEXT', \$redis_options);
 ### 4. Enable Cache
 Go to WordPress Admin → Settings → Redis → Enable Object Cache
 
-## Plain-Text Mode (If Available)
+EOF
+        fi
+        if [[ "$SECURITY_MODE" != "tls-only" ]]; then
+            cat << EOF
+## WordPress Setup (Plain-Text)
+
+Install the "Redis Object Cache" plugin from wordpress.org, then add this to
+wp-config.php and enable the cache in WordPress Admin → Settings → Redis:
 
 \`\`\`php
 define('WP_REDIS_CLIENT', 'phpredis');
 define('WP_REDIS_HOST', '${INTERNAL_IP}');
-define('WP_REDIS_PORT', ${PORT_PLAIN:-$PORT_TLS});
+define('WP_REDIS_PORT', $PORT_PLAIN);
 define('WP_REDIS_PASSWORD', '$PASSWORD');
 define('WP_REDIS_PREFIX', 'wp:');
 \`\`\`
 
+EOF
+        fi
+        cat << EOF
 ## Troubleshooting
 
 1. Verify phpredis extension: \`php -m | grep redis\`
-2. Check file permissions on ca.pem
-3. Verify port accessibility from server
+2. Verify port accessibility from server
+$([[ "$SECURITY_MODE" == "plain-only" ]] || echo "3. Check file permissions on redis-ca.pem")
 
 ## Support
 
-**MSRV Digital**
-Patrick Schlesinger
-- Email: cachepilot@msrv-digital.de
-- Web: https://msrv-digital.de
+**${ORGANIZATION}**
+${CONTACT_NAME}
+- Email: ${CONTACT_EMAIL}
+- Web: ${CONTACT_WEB}
 EOF
+    } > "${temp_dir}/README.md"
     
     cd "$handover_dir"
+    rm -f "${tenant}-handover.zip"
     zip -q -r "${tenant}-handover.zip" temp/
     
     rm -rf "$temp_dir"
