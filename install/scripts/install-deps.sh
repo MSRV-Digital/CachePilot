@@ -222,6 +222,9 @@ else
     fi
 fi
 
+# All tenants share this network
+docker network inspect cachepilot-net &> /dev/null || docker network create cachepilot-net > /dev/null
+
 echo ""
 echo -e "${GREEN}Dependency installation complete!${NC}"
 echo ""

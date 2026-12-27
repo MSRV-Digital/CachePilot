@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **`upgrade.sh` stopped the API and ended**: Counters ended the script at the first tenant. The API now starts again whatever happens.
+- **No tenant could be created on a new server**: Nothing created the Docker network `cachepilot-net`.
 - **Uninstaller deleted everything after a failed backup**, and its archive could not be restored. It now backs up every tenant, checks the archive, and stops if anything fails.
 - **Network tuning restarted Docker**, which emptied memory-only tenants, and replaced `daemon.json`. It now adds missing settings and leaves the restart to you.
 - **Typed addresses had no effect in the installer**, because the templates contained the addresses of another server.
