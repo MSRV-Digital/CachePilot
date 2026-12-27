@@ -11,7 +11,7 @@ License: MIT
 Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 """
 
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from api.utils.executor import executor
 from api.config import settings
 from pathlib import Path
@@ -24,6 +24,19 @@ from datetime import datetime, timezone
 from functools import wraps
 
 STATUS_CACHE_SECONDS = 8
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+
+def cgroup_memory(container_id: str) -> Optional[int]:
+    """Memory without reclaimable file cache, the number `docker stats` shows, but
+    without its 2 second wait. None if this host does not use cgroup v2."""
+    for path in (f"system.slice/docker-{container_id}.scope", f"docker/{container_id}"):
+        try:
+            usage = int((CGROUP_ROOT / path / "memory.current").read_text())
+            details = dict(line.split() for line in (CGROUP_ROOT / path / "memory.stat").read_text().splitlines())
+            return max(usage - int(details["inactive_file"]), 0)
+        except OSError:
+            continue
+    return None
 
 def cached(seconds: float):
     """Shares one result between callers, so open browser tabs cannot stack up
@@ -88,7 +101,7 @@ class MonitoringService:
             
             # Get running containers (FAST)
             result = subprocess.run(
-                ["docker", "ps", "--filter", "name=redis-", "--format", "{{.Names}}"],
+                ["docker", "ps", "--no-trunc", "--filter", "name=redis-", "--format", "{{.Names}} {{.ID}}"],
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -97,9 +110,10 @@ class MonitoringService:
             running_containers = [line for line in result.stdout.strip().split('\n') if line.startswith('redis-')]
             running_tenants = len(running_containers)
             
-            # Get memory stats from docker stats (single fast call)
-            total_memory = 0
-            if running_tenants > 0:
+            memory = [cgroup_memory(line.split()[1]) for line in running_containers]
+            total_memory = sum(value or 0 for value in memory)
+            if None in memory:
+                total_memory = 0
                 result = subprocess.run(
                     ["docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}"],
                     capture_output=True,

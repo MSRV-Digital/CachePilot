@@ -94,6 +94,19 @@ health_check_system() {
     local running_names
     running_names="$(docker ps --format '{{.Names}}')"
     
+    # Tenant checks mostly wait for Docker, so run eight at a time.
+    local results
+    results=$(mktemp -d)
+    local started=0
+    local name
+    for name in $(sed -n 's/^redis-//p' <<< "${running_names}"); do
+        [ -d "${TENANTS_DIR}/${name}" ] || continue
+        { health_check_tenant "${name}" > "${results}/${name}" 2>&1 || touch "${results}/${name}.failed"; } &
+        started=$((started + 1))
+        [ $((started % 8)) -ne 0 ] || wait
+    done
+    wait
+    
     if [ -d "${TENANTS_DIR}" ]; then
         for tenant_dir in "${TENANTS_DIR}"/*; do
             if [ -d "${tenant_dir}" ]; then
@@ -103,12 +116,9 @@ health_check_system() {
                 if grep -qx "redis-${tenant_name}" <<< "${running_names}"; then
                     running_tenants=$((running_tenants + 1))
                     
-                    local tenant_health
-                    local tenant_code=0
-                    tenant_health=$(health_check_tenant "${tenant_name}" 2>&1) || tenant_code=$?
-                    if [ $tenant_code -ne 0 ]; then
+                    if [ -e "${results}/${tenant_name}.failed" ]; then
                         unhealthy_tenants+=("${tenant_name}")
-                        warnings+=("Tenant ${tenant_name}: ${tenant_health}")
+                        warnings+=("Tenant ${tenant_name}: $(< "${results}/${tenant_name}")")
                         if [ "${status}" = "${HEALTH_STATUS_HEALTHY}" ]; then
                             status="${HEALTH_STATUS_DEGRADED}"
                         fi
@@ -117,6 +127,8 @@ health_check_system() {
             fi
         done
     fi
+    
+    rm -rf "${results}"
     
     local docker_json_status="unhealthy"
     [ $docker_code -eq 0 ] && docker_json_status="healthy"
