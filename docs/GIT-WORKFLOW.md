@@ -86,9 +86,8 @@ For advanced users who want more control:
 
 ```bash
 cd /opt/cachepilot
-sudo git fetch origin
 sudo git pull origin main  # or 'develop'
-sudo systemctl restart cachepilot-api
+sudo bash install/scripts/setup-frontend.sh  # if frontend/ changed
 ```
 
 ## Version Management
@@ -157,7 +156,7 @@ CachePilot uses Git hooks for automation:
 Automatically runs after `git pull`:
 - Updates Python dependencies if `requirements.txt` changed
 - Restarts API service if running
-- Notifies about frontend dependency changes
+- Tells you when the web interface has to be built
 
 Hook location: `/opt/cachepilot/.git/hooks/post-merge`
 
@@ -240,7 +239,7 @@ git remote -v
 
 - `/etc/cachepilot/system.yaml` - System configuration
 - `/etc/cachepilot/api.yaml` - API configuration  
-- `/etc/cachepilot/frontend.yaml` - Frontend configuration
+- `/etc/cachepilot/monitoring-config.yaml`, `logging-config.yaml` - Alerts and logs
 
 These files are preserved during updates and rollbacks.
 
@@ -281,7 +280,7 @@ Before major version updates:
 
 ```bash
 # Backup tenants
-cachepilot backup-enable-all
+for dir in /var/cachepilot/tenants/*/; do cachepilot backup "$(basename "$dir")"; done
 
 # Note current commit
 git rev-parse HEAD > /root/cachepilot-version-backup.txt
@@ -309,7 +308,7 @@ If you make local modifications:
 
 ```bash
 cd /opt/cachepilot
-git stash save "Custom change: description"
+git stash push -m "Custom change: description"
 ```
 
 ## Automated Update Checks
@@ -330,23 +329,6 @@ Make executable:
 
 ```bash
 sudo chmod +x /etc/cron.daily/cachepilot-update-check
-```
-
-## API Access
-
-The REST API provides update information:
-
-```bash
-# Check for updates via API
-curl http://localhost:8000/api/v1/system/updates
-
-# Response:
-{
-  "available": true,
-  "current_version": "abc1234",
-  "latest_version": "def5678",
-  "commits_behind": 5
-}
 ```
 
 ## Migration from Legacy Installation

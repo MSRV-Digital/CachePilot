@@ -35,7 +35,7 @@ Include:
 CachePilot implements defense-in-depth security:
 
 - **Authentication:** API key-based authentication required
-- **Encryption:** TLS/SSL for all Redis connections (mandatory)
+- **Encryption:** TLS for Redis by default. The modes `dual-mode` and `plain-only` also send data unencrypted, use them only in a private network
 - **Input Validation:** Strict validation and sanitization
 - **Rate Limiting:** Protection against abuse and DoS
 - **Audit Logging:** Comprehensive security event logging
@@ -95,14 +95,14 @@ cachepilot api restart
 
 **CORS Configuration** (`/etc/cachepilot/api.yaml`):
 ```yaml
-cors:
-  origins:
+security:
+  cors_origins:
     - "https://your-domain.com"  # NEVER use "*"
 ```
 
-**Rate Limiting** (enabled by default):
-- 100 requests/minute per endpoint
-- 1000 requests/hour globally
+**Rate Limiting** (enabled by default): 600 requests per minute for each API key, and for each client address and path.
+
+**Every API key has full access.** The `permissions` field is stored but not checked. Give a key only to people and systems that may manage and delete all tenants.
 
 ### 2. Firewall Configuration
 
@@ -127,15 +127,16 @@ Critical files must have correct permissions:
 # Verify and fix if needed
 sudo chmod 600 /etc/cachepilot/api-keys.json
 sudo chmod 700 /var/cachepilot/ca
-sudo find /var/cachepilot -name "*.key" -exec chmod 600 {} \;
+sudo chmod 600 /var/cachepilot/ca/ca.key
 ```
+
+Do not change `redis.key` in the folders of the tenants: Redis runs as another user in the container and could not read it. The parent folder is closed to other users of the server.
 
 ### 4. TLS/SSL
 
 **For nginx (Let's Encrypt):**
 ```bash
-sudo apt install certbot python3-certbot-nginx
-sudo certbot --nginx -d your-domain.com
+sudo bash /opt/cachepilot/install/scripts/setup-nginx.sh your-domain.com y
 ```
 
 **Certificate Monitoring:**
@@ -175,10 +176,10 @@ cachepilot api restart
 ### Check for Suspicious Activity
 ```bash
 # Failed authentication attempts
-grep "Authentication failed" /var/log/cachepilot/audit.log
+journalctl -u cachepilot-api | grep auth_failure
 
 # Unusual tenant operations
-grep "Tenant.*deleted" /var/log/cachepilot/audit.log
+grep tenant_delete /var/log/cachepilot/audit.log
 ```
 
 ### Block Malicious IP
@@ -207,23 +208,16 @@ If a security incident occurs:
 ## Input Validation
 
 All inputs are validated:
-- **Tenant names:** `^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?$`
-- **Memory limits:** 64 MB - 16384 MB
+- **Tenant names:** 3-63 lowercase letters, digits and single hyphens, starting with a letter
+- **Memory limits:** 64 MB - 4096 MB, Docker limit at least 1.5 times that
 - **Ports:** 1024-65535
 - **Paths:** Canonicalized, within allowed directories
 
 ## Audit Logging
 
-Security events logged:
-- Authentication attempts (success/failure)
-- API key usage and violations
-- Tenant operations (create/delete/modify)
-- Certificate operations
-- Configuration changes
+`/var/log/cachepilot/audit.log` has one JSON line for each change to a tenant, backup or API key. Changes by API name the key as `api:<name>`. Reading data is not logged. Requests and failed logins are in `journalctl -u cachepilot-api`.
 
-**Log location:** `/var/log/cachepilot/audit.log`
-
-**Retention:** 90 days (configurable in `/etc/cachepilot/logging-config.yaml`)
+Logs are rotated daily and kept for 30 days (`/etc/logrotate.d/cachepilot`).
 
 ## Additional Security Measures
 

@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Backups are kept by age**: All of them for 7 days, then the newest of each day until `backup.retention_days` (30). The fixed limit of 50 files is gone. Backups are checked after writing, and a failed one raises a critical alert.
+- **Alerts close by themselves** when the problem is gone, and are sent once instead of every 6 hours.
+- **`logs` shows the last lines and returns**. Use `-f` to keep following.
+- **The API rate limit is one setting**, 600 requests per minute by default. The limits per area were fixed in the code.
+- **Deleting a tenant by API needs `force=true`**. Without it the request waited for an answer nobody could give.
+- **Tenant details in the API ask Redis directly** instead of starting the CLI.
+- **The configuration templates only contain settings that are used**. `frontend.yaml` and `.env.example` are gone, nothing read them.
+- **The installer keeps existing settings** when it runs again, and is in English throughout.
 - **Backups no longer block a tenant**: They used `SAVE`, which stopped all clients for about half a second per 350 MB. Data now comes from a forked process.
 - **One Redis IO thread instead of four**: On a 4-core server this more than doubled the throughput with 50 clients and cut the longest delays from about 50 ms to 5 ms. Existing tenants get this and the next two settings with `install/scripts/migrate-compose-v2.sh <tenant>`.
 - **Idle connections stay open for an hour instead of one minute**, so persistent connections do not have to reconnect.
@@ -16,12 +24,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Node.js**: The build needs Node.js 20.19 or newer. Installer and upgrade now install version 24 if the system has an older one, because Debian 12 and Ubuntu only ship older ones.
 
 ### Security
+- **An empty or path-like tenant name in the CLI** could make `rm` delete all tenants or the backups. Names are now checked before every command.
+- **Security headers for the web interface**: nginx dropped them for pages and scripts. The site now also has a content security policy.
 - **Command injection in backups**: A tenant name reached a Bash script as root. Backups now run through the checked CLI path.
 - **Restore could touch any path**: Tenant names and backup files are now checked, only a tenant's own backups can be restored, and archives with unsafe paths are refused.
 - **API exposure**: The API listens on `127.0.0.1` only, and API docs are off unless `debug: true`. Other servers reach it through nginx on `<internal_ip>:8000`, limited to private networks. The public port stays closed.
 - **Rate limit**: The client address now comes from `X-Real-IP` set by local nginx, because `X-Forwarded-For` can be invented by the client. Failed logins log the real address.
 
 ### Fixed
+- **`upgrade.sh` stopped the API and ended**: Counters ended the script at the first tenant. The API now starts again whatever happens.
+- **Uninstaller deleted everything after a failed backup**, and its archive could not be restored. It now backs up every tenant, checks the archive, and stops if anything fails.
+- **Network tuning restarted Docker**, which emptied memory-only tenants, and replaced `daemon.json`. It now adds missing settings and leaves the restart to you.
+- **Typed addresses had no effect in the installer**, because the templates contained the addresses of another server.
+- **Email and webhook alerts could not be enabled**, thresholds in `monitoring-config.yaml` were ignored.
+- **The main log was never written**, and JSON logs were not valid JSON.
+- **API keys**: A failed read of the key file refused every key, and the next new key deleted all others.
+- **A timeout in the API killed changes halfway**. They now continue in the background.
+- **Enabling RedisInsight by API returned the Redis password as login**.
+- **Failed certificate renewals were not repeated**. They now are, and raise an alert.
+- **Crashed containers did not count as a problem in `health`**.
+- **Handover packages** listed ports that were closed and a wrong RedisInsight port.
+- **Ubuntu**: Installation failed because Docker Compose has another package name there.
 - **Maintenance never ran**: Cron jobs logged to a missing folder, so no backup, renewal, or metric job started. Logs now go to `/var/log/cachepilot`.
 - **Maintenance and `/monitoring/health` always reported healthy**: Exit codes of the checks were lost, so alerts could not fire.
 - **Health check marked `tls-only` tenants as not responding**: It pinged the plain port.

@@ -85,7 +85,7 @@ cachepilot health
 
 ## API Setup
 
-If you didn't install the API during initial setup, run the installer again and choose 'Y' when prompted.
+If you didn't install the API during initial setup, run `sudo bash /opt/cachepilot/install/scripts/setup-api.sh`.
 
 ### Generate API Keys
 
@@ -156,21 +156,13 @@ sudo iptables -A INPUT -p tcp --dport 7300:7899 -s 10.0.0.0/8 -j ACCEPT
 
 All Redis instances use TLS by default with auto-generated certificates.
 
-**For production with Let's Encrypt:**
+**HTTPS for the web interface and API:**
 
 ```bash
-# Install certbot
-sudo apt install certbot python3-certbot-nginx
-
-# Obtain certificate
-sudo certbot --nginx -d your-domain.com
-
-# Test auto-renewal
-sudo certbot renew --dry-run
-
-# Check renewal timer
-sudo systemctl status certbot.timer
+sudo bash /opt/cachepilot/install/scripts/setup-nginx.sh your-domain.com y
 ```
+
+The script asks for an email address, requests the certificate from Let's Encrypt and writes the nginx site. Without an email address it creates a self-signed certificate. Do not use `certbot --nginx`: it edits the site itself, and the next run of the script would remove that.
 
 **Certificate Monitoring:**
 
@@ -222,8 +214,8 @@ sudo chmod 600 /etc/cachepilot/api-keys.json
 
 Edit `/etc/cachepilot/api.yaml`:
 ```yaml
-cors:
-  origins:
+security:
+  cors_origins:
     - "https://your-domain.com"
     # NEVER use "*" in production
 ```
@@ -298,36 +290,24 @@ cachepilot rotate <tenant>
 
 ## Monitoring Setup
 
-### Enable Email Alerts
-
-Edit `/etc/cachepilot/monitoring-config.yaml`:
+Set thresholds, email and webhook in `/etc/cachepilot/monitoring-config.yaml`:
 
 ```yaml
-notifications:
-  email_enabled: true
-  email_from: "cachepilot@yourdomain.com"
-  email_to: "admin@yourdomain.com"
+memory:
+  warning_percent: 85
+  critical_percent: 95
+
+email:
+  enabled: true
+  from: "cachepilot@yourdomain.com"
+  to: "admin@yourdomain.com"
+
+webhook:
+  enabled: true
+  url: "https://your-webhook-endpoint.com/alerts"
 ```
 
-### Enable Webhook Notifications
-
-```yaml
-notifications:
-  webhook_enabled: true
-  webhook_url: "https://your-webhook-endpoint.com/alerts"
-```
-
-### Configure Alert Thresholds
-
-```yaml
-thresholds:
-  disk_space_warning: 80
-  disk_space_critical: 90
-  memory_warning: 85
-  memory_critical: 95
-  cert_expiry_warning_days: 30
-  cert_expiry_critical_days: 7
-```
+Email needs a working `mail` command. All settings: [CONFIGURATION.md](CONFIGURATION.md#monitoring-configyaml).
 
 ## Backup Configuration
 
@@ -343,12 +323,14 @@ cachepilot backup-enable <tenant>
 
 ### Configure Retention
 
-Edit `lib/backup.sh`:
+Set the age in `/etc/cachepilot/system.yaml`:
 
-```bash
-BACKUP_RETENTION_DAYS=30
-BACKUP_MAX_COUNT=50
+```yaml
+backup:
+  retention_days: 30
 ```
+
+All backups are kept for 7 days, after that only the newest of each day. A failed backup raises a critical alert. Backups of deleted tenants stay until you remove them.
 
 ### Verify Backups
 
@@ -361,12 +343,10 @@ cachepilot verify-backup <file>
 
 ### Automated Tasks
 
-The installation automatically sets up cron jobs for:
-- Nightly maintenance (02:00)
-- Health checks
-- Metric collection
-- Backup cleanup
-- Log rotation
+The installation sets up `/etc/cron.d/cachepilot`:
+- Every 6 hours: health checks, alerts, metrics, certificate renewal, backups and cleanup
+- Every hour: `cachepilot health --json` into `health-check.log`
+- Daily at 02:00: certificate dates into `cert-check.log`
 
 ### Manual Maintenance
 
@@ -393,7 +373,7 @@ tail -f /var/log/cachepilot/cachepilot.log
 tail -f /var/log/cachepilot/audit.log
 
 # Metrics
-tail -f /var/log/cachepilot/metrics.jsonl
+tail -f /var/log/cachepilot/metrics.log
 
 # Alerts
 cat /var/log/cachepilot/alerts/history.json | jq
@@ -454,29 +434,11 @@ If issues occur after deployment:
 cachepilot set-mem <tenant> <redis_mb> <docker_mb>
 ```
 
-### Container Resources
-
-Edit tenant's docker-compose.yml to adjust:
-- CPU limits
-- Memory limits
-- Restart policies
-
-### Monitoring Intervals
-
-Adjust in `/etc/cachepilot/monitoring-config.yaml`:
-
-```yaml
-intervals:
-  health_check: 300      # 5 minutes
-  metric_collection: 60  # 1 minute
-  alert_check: 180       # 3 minutes
-```
-
 ## Scaling Considerations
 
 - Each tenant runs in isolated Docker container
-- Port range: 7300-7399 (100 tenants max by default)
-- Memory: Plan 512MB-1GB per tenant (including Docker overhead)
+- Port range: 7300-7899 (300 tenants with both ports, 600 with one)
+- Memory: The sum of all Docker limits should fit into the RAM
 - Disk: ~100MB per tenant + backups
 - CPU: Redis is single-threaded, distribute across cores via containers
 

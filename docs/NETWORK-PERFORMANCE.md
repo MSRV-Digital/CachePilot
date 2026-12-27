@@ -210,8 +210,8 @@ sudo nano /etc/cachepilot/system.yaml
 sudo bash /opt/cachepilot/install/scripts/setup-network-tuning.sh
 
 # 3. Restart all tenants
-for tenant in $(cachepilot list --quiet | awk '{print $1}'); do
-  cachepilot restart $tenant
+for dir in /var/cachepilot/tenants/*/; do
+  cachepilot restart "$(basename "$dir")"
 done
 
 # 4. Reboot for full effect (optional)

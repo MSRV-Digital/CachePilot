@@ -85,10 +85,10 @@ cachepilot api key list
 ```
 CachePilot API Keys
 
-Key Name          Created                  Last Used                Requests
------------------ ------------------------ ------------------------ --------
-admin             2025-11-01 22:52:40     2025-11-01 22:57:07     2
-monitoring        2025-11-01 23:05:24     Never                    0
+Key Name          Created
+----------------- ------------------------
+admin             2025-11-01 22:52:40
+monitoring        2025-11-01 23:05:24
 
 Note: Actual API key values are not shown (only hashes are stored).
 ```
@@ -108,12 +108,12 @@ cat /etc/cachepilot/api-keys.json | jq '.'
   "key-hash": {
     "name": "admin",
     "permissions": ["*"],
-    "created": 1762028393.864853,
-    "last_used": 1762028850.6372335,
-    "request_count": 11
+    "created": 1762028393.864853
   }
 }
 ```
+
+**Every key has full access**: `permissions` is stored but not checked.
 
 **Note:** The actual API key values are not stored. Only hashes are kept for security. If you lose an API key, you must generate a new one.
 
@@ -236,15 +236,6 @@ Rules for new names: 3-63 lowercase letters, digits and single hyphens, starting
 }
 ```
 
-**Error Response (400 — validation):**
-```json
-{
-  "success": false,
-  "message": "Validation error",
-  "error": "Memory limit must be between 64 and 4096 MB"
-}
-```
-
 **Error Response (422 — Pydantic):**
 ```json
 {
@@ -279,11 +270,11 @@ PATCH /api/v1/tenants/{tenant_name}
 
 #### Delete Tenant
 ```http
-DELETE /api/v1/tenants/{tenant_name}?force=false
+DELETE /api/v1/tenants/{tenant_name}?force=true
 ```
 
 **Query Parameters:**
-- `force` (boolean): Skip confirmation prompt
+- `force` (boolean, required): Must be `true`. Deleting removes all data of the tenant, only its backups stay.
 
 **Response:**
 ```json
@@ -296,11 +287,7 @@ DELETE /api/v1/tenants/{tenant_name}?force=false
 
 **Error Response (400):**
 ```json
-{
-  "success": false,
-  "message": "Invalid tenant name",
-  "error": "Tenant name contains invalid characters"
-}
+{"detail": "Deleting removes all data of the tenant. Confirm with force=true."}
 ```
 
 #### Start Tenant
@@ -464,7 +451,7 @@ POST /api/v1/tenants/{tenant_name}/redisinsight/enable
 - Automatic Redis connection configuration (TLS and Plain-Text supported)
 - HTTPS with self-signed certificate
 - Basic authentication with nginx
-- Port range: 8300-8399
+- Port range: 8300-8599
 
 #### Get RedisInsight Status
 ```http
@@ -664,7 +651,7 @@ POST /api/v1/system/backup
 {
   "success": true,
   "message": "Backup created for tenant client1",
-  "data": {"tenant": "client1", "output": "Backup saved to /var/cachepilot/backups/client1_20250101_120000.tar.gz"}
+  "data": {"tenant": "client1"}
 }
 ```
 
@@ -698,7 +685,7 @@ POST /api/v1/system/restore
 ```json
 {
   "tenant": "client1",
-  "backup_file": "/var/cachepilot/backups/client1_20250101_120000.tar.gz"
+  "backup_file": "client1_20250101_120000.tar.gz"
 }
 ```
 
@@ -707,9 +694,11 @@ POST /api/v1/system/restore
 {
   "success": true,
   "message": "Tenant client1 restored from backup successfully",
-  "data": {"tenant": "client1", "backup_file": "/var/cachepilot/backups/client1_20250101_120000.tar.gz"}
+  "data": {"tenant": "client1", "backup_file": "client1_20250101_120000.tar.gz"}
 }
 ```
+
+`backup_file` is a file name from the list of backups, not a path, and must belong to the tenant.
 
 #### Verify Backup
 ```http
@@ -721,7 +710,7 @@ POST /api/v1/system/verify-backup?backup_file=client1_20260101_120000.tar.gz
 {
   "success": true,
   "message": "Backup verification successful",
-  "data": {"backup_file": "/path/to/backup.tar.gz", "valid": true}
+  "data": {"backup_file": "client1_20260101_120000.tar.gz", "valid": true}
 }
 ```
 
@@ -779,13 +768,13 @@ The API uses several different error response formats depending on where the err
 
 | Status Code | Source | Format |
 |-------------|--------|--------|
-| 400 | Route-level / service validation | `{"success": false, "message": "...", "error": "..."}` |
+| 400 | Route-level / service validation | `{"detail": "..."}` |
 | 400 | Middleware (suspicious input) | `{"detail": "...", "error": "bad_request"}` |
 | 401 | Authentication | `{"detail": "..."}` |
 | 404 | Route-level | `{"detail": "..."}` |
 | 415 | Middleware (content-type) | `{"detail": "...", "error": "unsupported_media_type"}` |
 | 422 | Pydantic validation | `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}` |
-| 429 | Middleware (rate limit) | `{"detail": "...", "error": "too_many_requests"}` |
+| 429 | Rate limit | `{"detail": "..."}` |
 | 500 | Global exception handler | `{"success": false, "message": "...", "error": "internal_server_error"}` |
 
 ### Route-Level Errors (400, 404)
@@ -794,16 +783,6 @@ Raised via `HTTPException` in route handlers and services. Returns the standard 
 
 ```json
 {"detail": "Tenant client1 does not exist"}
-```
-
-Service-level validation errors use the `ApiResponse` format:
-
-```json
-{
-  "success": false,
-  "message": "Validation error",
-  "error": "Memory limit must be between 64 and 4096 MB"
-}
 ```
 
 ### Authentication Errors (401)
@@ -882,18 +861,9 @@ From the global exception handler for unhandled exceptions:
 
 ## Rate Limiting
 
-Rate limits are enforced per API key with different limits per endpoint category:
+600 requests per 60 seconds for each API key, and the same number for each client address and path. Change it with `rate_limit_requests` and `rate_limit_window` in `api.yaml`. Above the limit the API answers 429 until older requests leave the window.
 
-| Endpoint Category | Rate Limit |
-|-------------------|------------|
-| `/api/v1/tenants/*` | 50 requests/60s |
-| `/api/v1/monitoring/*` | 200 requests/60s |
-| `/api/v1/system/*` | 30 requests/60s |
-| Default | 100 requests/60s |
-
-**Security Features:**
-- IP-based blocking after excessive rate limit violations (15-minute temporary block)
-- Failed authentication tracking: 5 failed attempts within 5 minutes triggers security alert
+A request that takes longer than 115 seconds returns an error, but a change that was started continues. Read the tenant again before you repeat it.
 
 Response headers include:
 - `X-Process-Time`: Request processing time in seconds
@@ -943,7 +913,7 @@ Only available with `debug: true` in `api.yaml`, from the server itself:
 
 - Swagger UI: http://localhost:8000/api/docs
 - ReDoc: http://localhost:8000/api/redoc
-- OpenAPI JSON: http://localhost:8000/openapi.json
+- OpenAPI JSON: http://localhost:8000/api/openapi.json
 
 ## Security Headers
 
@@ -984,11 +954,7 @@ sudo chmod 600 /etc/cachepilot/api-keys.json
 Always use HTTPS in production. The API listens on `localhost:8000` by default and should be accessed through an nginx reverse proxy with TLS.
 
 ```bash
-# Install certbot
-sudo apt install certbot python3-certbot-nginx
-
-# Obtain certificate
-sudo certbot --nginx -d your-domain.com
+sudo bash /opt/cachepilot/install/scripts/setup-nginx.sh your-domain.com y
 ```
 
 **Rate Limiting:**
@@ -1022,14 +988,11 @@ Blocked: `../../../etc`, `client;rm -rf /`, `<script>alert(1)</script>`
 
 **Audit Logging:**
 
-All API requests are logged to `/var/log/cachepilot/audit.log`:
+Changes are logged to `/var/log/cachepilot/audit.log` with the name of the API key as `api:<name>`. All requests are in the journal:
 
 ```bash
-# Monitor live API access
 tail -f /var/log/cachepilot/audit.log
-
-# Find failed authentication attempts
-grep '"status": 401' /var/log/cachepilot/audit.log
+journalctl -u cachepilot-api | grep ' 401'
 ```
 
 For complete security documentation, see [SECURITY.md](SECURITY.md).

@@ -115,13 +115,13 @@ The installation script will check for and install missing dependencies, but you
 
 ### Backup & Recovery
 - **Daily Backups by Default:** All new tenants automatically have daily backups enabled
-- **Automated Backups:** Scheduled backups with configurable retention (30 days, 50 max)
+- **Automated Backups:** Scheduled backups with configurable retention (30 days)
 - **Manual Backups:** On-demand backup creation with verification
 - **Point-in-Time Recovery:** Restore from any backup with rollback protection
 - **Backup Status Overview:** Visual overview showing which tenants have backups enabled
 - **Bulk Operations:** Enable backups for all existing tenants at once
 - **Backup Health Monitoring:** Automated checks and alerts for backup status
-- **Retention Policies:** Configurable age-based and count-based cleanup
+- **Retention Policies:** All backups for 7 days, then one per day up to a configurable age
 
 ### REST API
 - **RESTful API:** Programmatic access to management operations
@@ -214,7 +214,7 @@ See [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md) for complete Git workflow docum
   
 - **Create with persistent storage (optional):**
   ```bash
-  cachepilot new my-client 256 512 dual-mode "" persistent
+  cachepilot new my-client 256 512 tls-only persistent
   ```
   
   Use persistent mode when you need data to survive restarts (accepts 100-200ms latency).
@@ -252,7 +252,8 @@ The `cachepilot` command provides system management. It is symlinked to `/usr/lo
 Usage: cachepilot <command> [arguments]
 
 Tenant Management:
-  new <tenant> [mem] [docker] [mode]  Create new Redis instance
+  new <tenant> [mem] [docker] [security] [persistence]
+                                  Create new Redis instance
   rm <tenant>                     Remove instance and all data
   start <tenant>                  Start instance
   stop <tenant>                   Stop instance
@@ -262,7 +263,7 @@ Monitoring & Statistics:
   status <tenant>                 Show instance status and statistics
   list                            List all instances with statistics
   stats                           Show global statistics and top consumers
-  logs <tenant> [lines]           Show container logs
+  logs <tenant> [lines] [-f]      Show container logs, -f keeps following
   health                          Check system health status
   alerts                          List active alerts
 
@@ -278,7 +279,7 @@ Maintenance:
 
 Backup & Restore:
   backup <tenant>                 Create manual backup
-  restore <tenant> <file>         Restore from backup file
+  restore <tenant> <file> [--yes] Restore from backup file
   list-backups <tenant>           List available backups
   verify-backup <file>            Verify backup integrity
   backup-enable <tenant>          Enable auto backup (daily)
@@ -362,7 +363,7 @@ CachePilot includes an optional React-based web frontend for visual management a
 The frontend is installed by default during system installation. If you skipped it:
 
 **Prerequisites:**
-- Node.js 20.19+ or 22.12+ (the installer offers version 24)
+- Node.js 20.19+ or 22.12+ (the script installs version 24)
 - nginx web server (installed automatically)
 
 **Installation Steps:**
@@ -398,7 +399,7 @@ For detailed frontend documentation, see [docs/FRONTEND.md](docs/FRONTEND.md).
 
 ## Architecture
 
-The system is designed to be modular and easy to maintain. All logic is organized into separate library files located in `/opt/cachepilot/lib`.
+The system is designed to be modular and easy to maintain. All logic is organized into separate library files located in `/opt/cachepilot/cli/lib`.
 
 - **`cachepilot`**: The main CLI entrypoint
 - **`lib/common.sh`**: Shared utility functions
@@ -409,7 +410,6 @@ The system is designed to be modular and easy to maintain. All logic is organize
 - **`lib/health.sh`**: Health checks for system and tenants
 - **`lib/alerts.sh`**: Alert management with notifications
 - **`lib/logger.sh`**: Structured logging with JSON format
-- **`lib/validator.sh`**: Input validation library
 - **`lib/redisinsight.sh`**: RedisInsight management
 - **`lib/nginx.sh`**: Nginx reverse proxy for RedisInsight
 - **`lib/handover.sh`**: Customer handover package generation
@@ -424,7 +424,7 @@ Per-tenant configuration: `/var/cachepilot/tenants/<tenant_name>/config.env`
 
 Data directories (FHS-compliant):
 - `/var/cachepilot/tenants/` - Tenant data and configurations
-- `/var/cachepilot/backups/` - Tenant backups (30-day retention, 50 max)
+- `/var/cachepilot/backups/` - Tenant backups (30-day retention)
 - `/var/cachepilot/ca/` - SSL/TLS certificates and CA
 - `/var/log/cachepilot/` - All log files (main, audit, metrics, alerts)
 
@@ -438,7 +438,7 @@ CachePilot implements security measures to protect Redis instances and data.
 
 ### Security Features
 
-- **TLS Encryption:** All Redis connections require TLS/SSL encryption
+- **TLS Encryption:** Redis connections use TLS by default
 - **Password Authentication:** Strong, randomly generated passwords per tenant
 - **Container Isolation:** Docker-based tenant separation with resource limits
 - **Input Validation:** Input validation prevents injection attacks
@@ -470,8 +470,8 @@ CachePilot implements security measures to protect Redis instances and data.
 4. **Configure CORS** (if using API):
    Edit `/etc/cachepilot/api.yaml`:
    ```yaml
-   cors:
-     origins:
+   security:
+     cors_origins:
        - "https://your-frontend.example.com"
      # NEVER use "*" in production
    ```
@@ -481,7 +481,7 @@ CachePilot implements security measures to protect Redis instances and data.
 
 6. **Monitor Logs:**
    ```bash
-   tail -f /opt/cachepilot/data/logs/api.log
+   journalctl -u cachepilot-api -f
    tail -f /var/log/nginx/cachepilot-access.log
    ```
 
@@ -494,7 +494,7 @@ CachePilot implements security measures to protect Redis instances and data.
 
 8. **Monitor Certificate Expiry:**
    ```bash
-   cachepilot certs check
+   cachepilot check-certs
    ```
 
 ### Security Checklist

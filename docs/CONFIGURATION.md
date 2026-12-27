@@ -9,88 +9,24 @@ Copyright (c) 2025 Patrick Schlesinger, MSRV Digital
 
 ---
 
-**BETA SOFTWARE NOTICE**
+The configuration is in `/etc/cachepilot/`. The files in `config/` of the repository are templates: the installer copies them, and neither the installer nor an upgrade replaces a file that exists.
 
-This configuration guide is part of CachePilot v2.1.2-Beta. All documented options are functional. Configuration structure may evolve as the project approaches stable release. Review all configuration files before production use and test changes in staging first.
+| File | Purpose |
+|------|---------|
+| `system.yaml` | Paths, network, defaults, organization, certificates, retention |
+| `api.yaml` | REST API |
+| `monitoring-config.yaml` | Alert thresholds, email and webhook |
+| `logging-config.yaml` | Log level and log file of the CLI |
+| `api-keys.json` | Hashes of the API keys. Change it only with `cachepilot api key`. |
 
----
-
-This document provides a comprehensive reference for all configuration options in CachePilot.
-
-## Overview
-
-CachePilot uses YAML-based configuration files for all settings. This provides:
-- **Structured configuration**: Clear hierarchy and organization
-- **Type safety**: Proper data types (strings, numbers, booleans, arrays)
-- **Comments**: Inline documentation in configuration files
-- **Validation**: Built-in validation for required fields and data types
-- **Flexibility**: Easy to edit and version control
-
-## Configuration Files
-
-All configuration files are located in `/etc/cachepilot/`:
-
-| File | Purpose | Required |
-|------|---------|----------|
-| `system.yaml` | Main system configuration | Yes |
-| `api.yaml` | REST API configuration | If using API |
-| `frontend.yaml` | Frontend configuration | If using frontend |
-| `monitoring.yaml` | Monitoring settings | Yes |
-| `logging.yaml` | Logging configuration | Yes |
-| `api-keys.json` | API authentication keys | If using API |
-| `.env.example` | Environment variables template | No |
+The CLI reads its files at every call. The API needs `systemctl restart cachepilot-api`.
+CachePilot has no command to check these files: after a change run `cachepilot health`.
 
 ## system.yaml
 
 Main system configuration file containing all paths, network settings, defaults, and organization information.
 
-### Full Example
-
-```yaml
-# CachePilot System Configuration
-
-# System Paths (FHS-compliant)
-paths:
-  base_dir: /opt/cachepilot
-  tenants_dir: /var/cachepilot/tenants
-  ca_dir: /var/cachepilot/ca
-  backups_dir: /var/cachepilot/backups
-  logs_dir: /var/log/cachepilot
-  templates_dir: /opt/cachepilot/templates
-  cli_dir: /opt/cachepilot/cli
-  api_dir: /opt/cachepilot/api
-  frontend_dir: /opt/cachepilot/frontend
-  config_dir: /etc/cachepilot
-
-# Network Configuration
-network:
-  internal_ip: 172.17.0.1
-  public_ip: 203.0.113.10
-  redis_port_start: 6379
-  redis_port_end: 6399
-  insight_port_start: 8001
-  insight_port_end: 8020
-
-# Default Settings
-defaults:
-  redis_memory_mb: 256
-  docker_memory_mb: 512
-
-# Organization Information
-organization:
-  name: "Your Company Name"
-  contact_name: "Admin Name"
-  contact_email: "admin@example.com"
-  contact_phone: "+1-555-0100"
-  contact_web: "https://example.com"
-
-# Certificate Settings
-certificates:
-  country: "US"
-  state: "California"
-  city: "San Francisco"
-  validity_days: 365
-```
+See `config/system.yaml` for a complete commented file.
 
 ### Configuration Sections
 
@@ -105,16 +41,12 @@ Defines all directory paths used by the system.
 | `ca_dir` | string | Certificate authority directory | `/var/cachepilot/ca` |
 | `backups_dir` | string | Backup storage directory | `/var/cachepilot/backups` |
 | `logs_dir` | string | Log files directory | `/var/log/cachepilot` |
-| `templates_dir` | string | Configuration templates | `{base_dir}/templates` |
 | `cli_dir` | string | CLI scripts directory | `{base_dir}/cli` |
 | `api_dir` | string | API application directory | `{base_dir}/api` |
 | `frontend_dir` | string | Frontend files directory | `{base_dir}/frontend` |
 | `config_dir` | string | Configuration files directory | `/etc/cachepilot` |
 
-**Path Requirements:**
-- All paths must be absolute (start with `/`)
-- Directories will be created if they don't exist
-- Appropriate permissions will be set automatically
+All paths must be absolute.
 
 #### network
 
@@ -122,8 +54,9 @@ Network configuration for Redis and RedisInsight services.
 
 | Key | Type | Description | Valid Range |
 |-----|------|-------------|-------------|
-| `internal_ip` | string | Docker bridge IP | Any valid IP |
-| `public_ip` | string | External access IP | Any valid IP |
+| `internal_ip` | string | Address of this server that Redis listens on. `127.0.0.1` allows local clients only, `0.0.0.0` listens everywhere. | IP address |
+| `public_ip` | string | Used in links for customers | IP address or domain |
+| `server_url` | string | Domain in links for customers. Empty: `public_ip` | Domain |
 | `redis_port_start` | integer | First Redis TLS port | 1024-65535 |
 | `redis_port_end` | integer | Last Plain-Text port | > redis_port_start |
 | `redis_tls_port_end` | integer | Last TLS port / Split point | Between start and end |
@@ -159,13 +92,13 @@ Default values for new tenant creation.
 
 | Key | Type | Description | Min | Max | Recommended |
 |-----|------|-------------|-----|-----|-------------|
-| `redis_memory_mb` | integer | Redis maxmemory | 64 | 16384 | 256-512 |
-| `docker_memory_mb` | integer | Docker container limit | 128 | 32768 | 512-1024 |
+| `redis_memory_mb` | integer | Redis maxmemory | 64 | 4096 | 256-512 |
+| `docker_memory_mb` | integer | Docker container limit | 96 | - | 512-1024 |
 | `security_mode` | string | Default security mode | - | - | tls-only |
 | `persistence_mode` | string | Default persistence mode | - | - | memory-only |
 
 **Memory Guidelines:**
-- `docker_memory_mb` should be at least 2x `redis_memory_mb`
+- `docker_memory_mb` must be at least 1.5x `redis_memory_mb` in the API and web interface. The CLI only requires more than `redis_memory_mb`.
 - Leave overhead for Redis overhead and system buffers
 - Consider host system total memory
 
@@ -208,232 +141,94 @@ TLS certificate generation settings.
 | `validity_days` | integer | Certificate validity period | 1-3650 |
 
 **Certificate Notes:**
-- Certificates are self-signed for internal use
-- `validity_days` of 365 (1 year) is recommended
-- Certificates auto-renew when near expiration
+- Certificates are signed by CachePilot's own CA in `/var/cachepilot/ca`
+- They are renewed automatically 30 days before they expire
+
+#### monitoring and backup
+
+| Key | Description | Default |
+|-----|-------------|---------|
+| `monitoring.alert_retention_days` | Resolved alerts are deleted after this time | `30` |
+| `monitoring.metrics_retention_days` | Metrics are deleted after this time | `90` |
+| `backup.retention_days` | Age at which backups are deleted. All backups are kept for 7 days, after that only the newest of each day. | `30` |
+| `backup.verify_after_backup` | Check each archive after writing it | `true` |
 
 ## api.yaml
 
-REST API configuration for the FastAPI server.
-
-### Full Example
-
 ```yaml
-# CachePilot API Configuration
-
-# Server Settings
 server:
   host: 127.0.0.1
   port: 8000
-  workers: 4
-  reload: false
 
-# Security Settings
 security:
   api_key_file: /etc/cachepilot/api-keys.json
-  rate_limit_requests: 100
+  rate_limit_requests: 600
   rate_limit_window: 60
   cors_origins:
-    - "http://localhost:3000"
-    - "http://localhost:8080"
+    - "https://your-domain.com"
 
-# Path Settings
 paths:
   redis_mgr_cli: /opt/cachepilot/cli/cachepilot
-  base_dir: /opt/cachepilot
 
-# Logging Settings
-logging:
-  level: INFO
-  access_log: true
-
-# Environment
-environment: production
+environment:
+  type: production
+  debug: false
 ```
 
-### Configuration Sections
+| Key | Description | Default |
+|-----|-------------|---------|
+| `server.host`, `server.port` | Shown for reference. The address is set in the systemd unit `cachepilot-api.service`. Keep it local: nginx serves the API on HTTPS and on `<internal_ip>:8000` for the private network. | `127.0.0.1`, `8000` |
+| `security.rate_limit_requests` | Requests per window for each API key, and for each client address and path. One open browser tab needs about 30 per minute. | `600` |
+| `security.rate_limit_window` | Window in seconds | `60` |
+| `security.cors_origins` | Other websites whose browser code may call the API. The web interface itself needs no entry. Never use `*`. | none |
+| `environment.debug` | Turns on the interactive API documentation | `false` |
 
-#### server
-
-API server configuration.
-
-| Key | Type | Description | Default |
-|-----|------|-------------|---------|
-| `host` | string | Bind address. Keep it local: nginx serves the API on HTTPS and on `<internal_ip>:8000` for the private network. | `127.0.0.1` |
-| `port` | integer | Listen port | `8000` |
-| `workers` | integer | Uvicorn workers | `4` |
-| `reload` | boolean | Auto-reload on changes | `false` |
-
-**Worker Guidelines:**
-- Production: `2 * CPU_cores + 1`
-- Development: `1` or `2`
-- Use `reload: true` only in development
-
-#### security
-
-Security and authentication settings.
-
-| Key | Type | Description |
-|-----|------|-------------|
-| `api_key_file` | string | Path to api-keys.json |
-| `rate_limit_requests` | integer | Requests per window |
-| `rate_limit_window` | integer | Window size (seconds) |
-| `cors_origins` | array | Allowed CORS origins |
-
-**CORS Origins:**
-- List allowed frontend origins
-- Use specific origins in production
-- Never use `["*"]` in production
-
-#### logging
-
-Logging configuration.
-
-| Key | Type | Description | Options |
-|-----|------|-------------|---------|
-| `level` | string | Log level | DEBUG, INFO, WARNING, ERROR |
-| `access_log` | boolean | Enable access logging | true/false |
-
-## frontend.yaml
-
-Frontend application configuration.
-
-### Full Example
+## monitoring-config.yaml
 
 ```yaml
-# CachePilot Frontend Configuration
+disk_space:
+  warning_percent: 80
+  critical_percent: 90
 
-# API Connection
-api:
-  base_url: http://localhost:8000
-  timeout: 30
+certificates:
+  warning_days: 30
+  critical_days: 7
 
-# Application Settings
-app:
-  title: "CachePilot"
-  refresh_interval: 30
+memory:
+  warning_percent: 85
+  critical_percent: 95
 
-# Theme Settings
-theme:
-  primary_color: "#3B82F6"
-  dark_mode: false
+redis:
+  max_clients_warning: 900
+  max_clients_critical: 950
+
+email:
+  enabled: false
+  from: "cachepilot@localhost"
+  to: ""
+
+webhook:
+  enabled: false
+  url: ""
 ```
 
-## Environment Variables
+Maintenance checks these values every 6 hours. An alert is sent once, stays open while the problem lasts, and closes by itself when it is gone. Email needs a working `mail` command (`apt install mailutils`, plus a configured mail server). The webhook gets the alert as JSON by HTTP POST. Only warning and critical alerts are sent.
 
-Environment variables can be used to override configuration values.
+## logging-config.yaml
 
-### System Environment Variables
+| Key | Description | Default |
+|-----|-------------|---------|
+| `logging.default_level` | `DEBUG`, `INFO`, `WARN` or `ERROR` | `INFO` |
+| `logging.colored_console` | Colors in the terminal | `true` |
+| `outputs.file.path` | Main log, one JSON object per line | `/var/log/cachepilot/cachepilot.log` |
 
-```bash
-# Override base directory
-REDIS_MGR_BASE_DIR=/custom/path
-
-# Override specific paths (FHS-compliant defaults)
-REDIS_MGR_TENANTS_DIR=/var/cachepilot/tenants
-REDIS_MGR_BACKUPS_DIR=/var/cachepilot/backups
-REDIS_MGR_LOGS_DIR=/var/log/cachepilot
-
-# Override network settings
-REDIS_MGR_PUBLIC_IP=203.0.113.10
-```
-
-### API Environment Variables
-
-```bash
-# Override API settings
-REDIS_MGR_API_HOST=127.0.0.1
-REDIS_MGR_API_PORT=8000
-REDIS_MGR_API_WORKERS=4
-
-# Override security settings
-REDIS_MGR_API_KEY_FILE=/custom/api-keys.json
-```
-
-## Configuration Validation
-
-Validate configuration files:
-
-```bash
-# Validate system configuration
-cachepilot validate-config
-
-# Validate specific config file
-cachepilot validate-config --file /etc/cachepilot/system.yaml
-
-# Check configuration and show values
-cachepilot show-config
-```
-
-## Configuration Best Practices
-
-### 1. Security
-- Keep sensitive files (api-keys.json) with restrictive permissions (600)
-- Use strong API keys (32+ characters)
-- Regularly rotate API keys
-- Restrict CORS origins in production
-
-### 2. Paths
-- Use absolute paths only
-- Keep all paths under /opt/cachepilot for easier management
-- Ensure sufficient disk space in data directories
-- Separate data from application files
-
-### 3. Network
-- Use non-conflicting port ranges
-- Reserve sufficient ports for growth
-- Document public IP in handover packages
-- Consider firewall rules for port ranges
-
-### 4. Resources
-- Set realistic memory limits
-- Monitor actual usage and adjust
-- Docker limit should be 2x Redis limit minimum
-- Consider host system resources
-
-### 5. Backup
-- Configure automatic backups in cron
-- Monitor backup directory disk space
-- Implement backup rotation policy
-- Test restore procedures regularly
+Passwords, tokens and keys are removed from all logs. Logs are rotated daily and kept for 30 days.
 
 ## Troubleshooting
 
-### Configuration Errors
-
-**Error: "Configuration file not found"**
-- Ensure `/etc/cachepilot/system.yaml` exists
-- Check file permissions (should be readable)
-- Verify installation completed successfully
-
-**Error: "Invalid YAML syntax"**
-- Use YAML validator: `yamllint /etc/cachepilot/system.yaml`
-- Check indentation (use spaces, not tabs)
-- Verify quotes around strings with special characters
-
-**Error: "Required field missing"**
-- Run `cachepilot validate-config` for details
-- Check example files in `/etc/cachepilot/`
-- Refer to this documentation for required fields
-
-### Path Issues
-
-**Error: "Permission denied"**
-- Check directory ownership: `ls -la /opt/cachepilot`
-- Verify directory permissions: `chmod 750 /opt/cachepilot/data`
-- Ensure proper user has access
-
-**Error: "Directory not found"**
-- Run `cachepilot validate-config` to check paths
-- Create missing directories with proper permissions
-- Re-run setup: `/opt/cachepilot/install/scripts/setup-dirs.sh`
-
-### Network Issues
-
-**Error: "Port already in use"**
-- Check port ranges don't conflict: `netstat -tuln | grep :<port>`
-- Adjust redis_port_start/end in configuration
-- Restart affected tenants
+- **"Configuration file not found"**: copy the file from `/opt/cachepilot/config/` to `/etc/cachepilot/`.
+- **A setting has no effect**: YAML needs spaces, not tabs, and the same indentation as the template.
+- **"No available ports"**: extend the ranges in `network`, or remove tenants that are not used.
 
 ## See Also
 
