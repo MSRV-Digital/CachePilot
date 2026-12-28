@@ -98,6 +98,10 @@ EOF
 echo -e "${GREEN}✓${NC} Configuration file created"
 echo ""
 
+# At boot Docker loads this module after the settings are applied, the connection limit would be lost
+echo nf_conntrack > /etc/modules-load.d/redis-performance.conf
+modprobe nf_conntrack 2>/dev/null || true
+
 # Apply settings immediately
 echo "Applying settings..."
 if sysctl -p /etc/sysctl.d/99-redis-performance.conf > /dev/null 2>&1; then
