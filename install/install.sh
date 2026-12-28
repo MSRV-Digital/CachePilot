@@ -59,7 +59,22 @@ fi
 
 echo ""
 
-echo -e "${BLUE}[1/13]${NC} Cloning CachePilot from Git..."
+# First, so that a failed check leaves an existing installation as it is
+echo -e "${BLUE}[1/13]${NC} Installing system dependencies..."
+if [ -x "$SCRIPT_DIR/install/scripts/install-deps.sh" ]; then
+    bash "$SCRIPT_DIR/install/scripts/install-deps.sh"
+else
+    echo -e "${RED}Error: install-deps.sh not found${NC}"
+    exit 1
+fi
+echo ""
+
+if [ -x "$SCRIPT_DIR/install/scripts/check-deps.sh" ]; then
+    bash "$SCRIPT_DIR/install/scripts/check-deps.sh"
+fi
+echo ""
+
+echo -e "${BLUE}[2/13]${NC} Cloning CachePilot from Git..."
 
 # Use git-setup.sh to handle Git-based installation
 if [ -x "$SCRIPT_DIR/install/scripts/git-setup.sh" ]; then
@@ -74,7 +89,7 @@ else
 fi
 echo ""
 
-echo -e "${BLUE}[2/13]${NC} Setting up configuration..."
+echo -e "${BLUE}[3/13]${NC} Setting up configuration..."
 
 mkdir -p "/etc/cachepilot"
 
@@ -88,19 +103,6 @@ echo -e "${GREEN}✓${NC} Configuration files ready"
 chmod 755 "/etc/cachepilot"
 chmod 640 "/etc/cachepilot"/*.yaml 2>/dev/null || true
 echo -e "${GREEN}✓${NC} Permissions set"
-
-echo -e "${BLUE}[3/13]${NC} Installing system dependencies..."
-if [ -x "$SCRIPT_DIR/install/scripts/install-deps.sh" ]; then
-    bash "$SCRIPT_DIR/install/scripts/install-deps.sh"
-else
-    echo -e "${RED}Error: install-deps.sh not found${NC}"
-    exit 1
-fi
-echo ""
-
-if [ -x "$SCRIPT_DIR/install/scripts/check-deps.sh" ]; then
-    bash "$SCRIPT_DIR/install/scripts/check-deps.sh"
-fi
 echo ""
 
 echo -e "${BLUE}[4/13]${NC} Creating directory structure..."
