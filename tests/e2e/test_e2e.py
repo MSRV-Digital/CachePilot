@@ -410,6 +410,7 @@ def test_cron_runs_maintenance_for_real(tenant):
     lines = pathlib.Path("/etc/cron.d/cachepilot").read_text().splitlines()
     job = next(l for l in lines if "cron-maintenance.sh" in l).split(None, 5)
     log = job[5].split(">>")[1].split()[0]
+    pathlib.Path(log).unlink(missing_ok=True)  # the real job may have run before
     assert job[5].startswith("root ")
     pathlib.Path("/etc/cron.d/e2e").write_text(
         "SHELL=/bin/bash\nPATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin\n"
@@ -480,6 +481,7 @@ def test_metrics_endpoint_reads_dated_files(tenant):
     name = tenant("plain-only")
     sh("bash", "-c", f"""
         source /opt/cachepilot/cli/lib/common.sh
+        source /opt/cachepilot/cli/lib/docker.sh
         source /opt/cachepilot/cli/lib/alerts.sh
         source /opt/cachepilot/cli/lib/monitoring.sh
         collect_tenant_metrics {name}""", env={"LIB_DIR": "/opt/cachepilot/cli/lib"})
@@ -536,7 +538,7 @@ def test_private_network_reaches_the_api_and_others_do_not():
         httpx.get("http://10.99.0.2:8000/api/v1/health")
 
 
-@pytest.mark.parametrize("path", ["/api/docs", "/openapi.json"])
+@pytest.mark.parametrize("path", ["/api/docs", "/api/openapi.json"])
 def test_api_docs_are_hidden(path):
     assert httpx.get(f"{BASE}{path}").status_code == 404
 
@@ -544,7 +546,7 @@ def test_api_docs_are_hidden(path):
 def test_invented_forwarded_address_does_not_bypass_rate_limit():
     url = f"{BASE}/api/v1/ratelimit-probe"
     codes = [httpx.get(url, headers={"X-Forwarded-For": f"1.2.{i // 250}.{i % 250}"}).status_code
-             for i in range(130)]
+             for i in range(1100)]  # sandbox-init.sh sets the limit to 1000
     assert 429 in codes
 
 

@@ -209,7 +209,7 @@ if [[ "$REMOVE_DATA" =~ ^[Yy]$ ]]; then
 else
     # Remove only application files, preserve data
     rm -rf "$INSTALL_DIR"/{cli,api,frontend,install,scripts,docs,config,tests,venv,.github} 2>/dev/null || true
-    rm -f "$INSTALL_DIR"/{README.md,LICENSE,CHANGELOG.md,CONTRIBUTING.md} 2>/dev/null || true
+    rm -f "$INSTALL_DIR"/{README.md,LICENSE,CHANGELOG.md,CONTRIBUTING.md,requirements-dev.txt} 2>/dev/null || true
     rm -f "$INSTALL_DIR"/.cachepilot-branch 2>/dev/null || true
     rm -rf "$INSTALL_DIR/.git" 2>/dev/null || true
     rm -f "$INSTALL_DIR/.gitignore" 2>/dev/null || true

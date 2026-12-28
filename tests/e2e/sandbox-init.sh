@@ -24,7 +24,7 @@ docker network inspect cachepilot-net >/dev/null 2>&1 || docker network create c
 mkdir -p /etc/cachepilot /var/cachepilot/tenants /var/cachepilot/ca \
          /var/cachepilot/backups /var/log/cachepilot
 cp "$SRC"/config/*.yaml /etc/cachepilot/
-sed -i 's/rate_limit_requests: .*/rate_limit_requests: 100000/' /etc/cachepilot/api.yaml
+sed -i 's/rate_limit_requests: .*/rate_limit_requests: 1000/' /etc/cachepilot/api.yaml
 sed -i -e 's/internal_ip: .*/internal_ip: 10.99.0.1/' \
        -e 's/public_ip: .*/public_ip: 10.99.0.2/' /etc/cachepilot/system.yaml
 ln -sf "$SRC/cli/cachepilot" /usr/local/bin/cachepilot
