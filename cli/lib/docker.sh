@@ -331,7 +331,9 @@ tenant_value() {
 }
 
 tenant_running() {
-    docker ps --format '{{.Names}}' | grep -qx "redis-$1"
+    # Not "docker ps | grep -q": grep stops at the first match, and with pipefail the
+    # broken pipe then counts as "not running"
+    grep -qx "redis-$1" <<< "$(docker ps --format '{{.Names}}')"
 }
 
 # Runs redis-cli inside the tenant container, using the port of its mode. Set
@@ -412,7 +414,7 @@ wait_healthy() {
     local waited=0
     
     while [[ $waited -lt $max_wait ]]; do
-        if docker inspect "redis-${tenant}" --format='{{.State.Health.Status}}' 2>/dev/null | grep -qx "healthy"; then
+        if grep -qx "healthy" <<< "$(docker inspect "redis-${tenant}" --format='{{.State.Health.Status}}' 2>/dev/null)"; then
             return 0
         fi
         sleep 1
@@ -507,7 +509,7 @@ update_all_instances() {
 get_container_stats() {
     local tenant="$1"
     
-    if ! docker ps --format '{{.Names}}' | grep -q "^redis-${tenant}$"; then
+    if ! grep -q "^redis-${tenant}$" <<< "$(docker ps --format '{{.Names}}')"; then
         echo "STOPPED"
         return 1
     fi

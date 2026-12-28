@@ -20,7 +20,7 @@ get_next_insight_port() {
     local used_ports=$(find "${TENANTS_DIR}" -name "config.env" -exec grep -h "^INSIGHT_PORT=" {} \; 2>/dev/null | cut -d= -f2 | sort -n)
     
     for port in $(seq $start_port $end_port); do
-        if ! echo "$used_ports" | grep -q "^${port}$"; then
+        if ! grep -q "^${port}$" <<< "$used_ports"; then
             echo "$port"
             return 0
         fi
@@ -111,7 +111,7 @@ enable_redisinsight() {
     wait_healthy "$tenant"
     [[ "$was_running" == false ]] || discard_snapshot "$tenant"
     
-    if docker ps --format '{{.Names}} {{.Status}}' | grep -q "^nginx-${tenant} Up"; then
+    if grep -q "^nginx-${tenant} Up" <<< "$(docker ps --format '{{.Names}} {{.Status}}')"; then
         trap - EXIT
         generate_handover "$tenant"
         success "RedisInsight enabled for tenant: $tenant"
@@ -176,7 +176,7 @@ show_redisinsight_status() {
         return 0
     fi
     
-    if docker ps --format '{{.Names}}' | grep -q "^nginx-${tenant}$"; then
+    if grep -q "^nginx-${tenant}$" <<< "$(docker ps --format '{{.Names}}')"; then
         echo -e "Status: ${GREEN}RUNNING${NC}"
         echo ""
         echo "Access URLs:"

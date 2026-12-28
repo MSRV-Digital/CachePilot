@@ -129,7 +129,7 @@ renew_insight_cert() {
     [[ -f "$cert" && $(check_cert_expiry "$cert") -lt 30 ]] || return 0
     log "Renewing RedisInsight certificate for tenant: $tenant"
     generate_nginx_cert "$tenant" || return 1
-    if docker ps --format '{{.Names}}' | grep -qx "nginx-${tenant}"; then
+    if grep -qx "nginx-${tenant}" <<< "$(docker ps --format '{{.Names}}')"; then
         docker exec "nginx-${tenant}" nginx -s reload
     fi
 }

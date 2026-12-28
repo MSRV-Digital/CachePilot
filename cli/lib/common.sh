@@ -278,7 +278,7 @@ get_next_tls_port() {
 
     # Find first available port in TLS range
     for port in $(seq $start_port $end_port); do
-        if ! echo "$used_ports" | grep -q "^${port}$"; then
+        if ! grep -q "^${port}$" <<< "$used_ports"; then
             echo "$port"
             return 0
         fi
@@ -298,7 +298,7 @@ get_next_plain_port() {
     
     # Find first available port in Plain-Text range
     for port in $(seq $start_port $end_port); do
-        if ! echo "$used_ports" | grep -q "^${port}$"; then
+        if ! grep -q "^${port}$" <<< "$used_ports"; then
             echo "$port"
             return 0
         fi
@@ -325,7 +325,7 @@ port_is_in_use() {
                        find "${TENANTS_DIR}" -name "config.env" -exec grep -h "^PORT=" {} \; 2>/dev/null | cut -d= -f2)
     used_ports=$(echo "$used_ports" | grep -v '^$' | sort -n | uniq)
     
-    echo "$used_ports" | grep -q "^${port}$"
+    grep -q "^${port}$" <<< "$used_ports"
 }
 
 generate_password() {

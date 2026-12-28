@@ -57,7 +57,7 @@ check_updates() {
         echo ""
         echo "Changes ($commits_behind commit(s) behind):"
         echo ""
-        git log --oneline HEAD..origin/$current_branch | head -10
+        git log --oneline -10 HEAD..origin/$current_branch
         echo ""
         echo "To update, run: sudo cachepilot system update"
         echo "            or: sudo bash $INSTALL_DIR/install/upgrade.sh"

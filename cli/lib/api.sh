@@ -84,7 +84,7 @@ api_status() {
         echo "API Keys: ${key_count} active"
         echo ""
         
-        systemctl status ${API_SERVICE} --no-pager -l | head -15
+        systemctl status ${API_SERVICE} --no-pager -l | head -15 || true
     else
         echo ""
         echo -e "API Service Status: \033[0;31mSTOPPED\033[0m (${enabled})"
