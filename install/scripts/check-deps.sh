@@ -9,7 +9,6 @@ NC='\033[0m' # No Color
 
 # Track missing dependencies
 MISSING_DEPS=()
-OPTIONAL_MISSING=()
 
 echo "Checking system dependencies..."
 echo
@@ -17,51 +16,39 @@ echo
 # Function to check if command exists
 check_command() {
     local cmd=$1
-    local required=$2
-    local min_version=$3
     
     if command -v "$cmd" &> /dev/null; then
         local version=$(eval "$cmd" --version 2>/dev/null | head -n 1 || echo "unknown")
         echo -e "${GREEN}✓${NC} $cmd found: $version"
         return 0
     else
-        if [ "$required" = "true" ]; then
-            echo -e "${RED}✗${NC} $cmd not found (required)"
-            MISSING_DEPS+=("$cmd")
-        else
-            echo -e "${YELLOW}⚠${NC} $cmd not found (optional)"
-            OPTIONAL_MISSING+=("$cmd")
-        fi
+        echo -e "${RED}✗${NC} $cmd not found"
+        MISSING_DEPS+=("$cmd")
         return 1
     fi
 }
 
 # Check required dependencies
 echo "Required Dependencies:"
-check_command "docker" "true" "20.10"
-check_command "docker-compose" "true" ""
-check_command "python3" "true" "3.10"
-check_command "pip3" "true" ""
-check_command "openssl" "true" "1.1"
-check_command "nginx" "true" "1.18"
-check_command "jq" "true" "1.6"
-check_command "systemctl" "true" ""
+check_command "docker"
+check_command "docker-compose"
+check_command "python3"
+check_command "pip3"
+check_command "openssl"
+check_command "nginx"
+check_command "jq"
+check_command "systemctl"
 # Not by check_command, some versions of crontab replace the jobs when called wrongly
 command -v crontab > /dev/null || MISSING_DEPS+=("cron")
 
-echo
-echo "Optional Dependencies:"
-check_command "node" "false" "20.19" || true
-check_command "npm" "false" "9" || true
-check_command "yq" "false" "4" || true
-check_command "zip" "false" "" || true
-check_command "curl" "false" "" || true
+check_command "zip"
+check_command "curl"
 
 echo
 
 # Check Python version
 if command -v python3 &> /dev/null; then
-    PYTHON_VERSION=$(timeout 3 python3 -c 'import sys; print(".".join(map(str, sys.version_info[:2])))' 2>/dev/null || echo "unknown")
+    PYTHON_VERSION=$(python3 -c 'import sys; print(".".join(map(str, sys.version_info[:2])))' 2>/dev/null || echo "unknown")
     REQUIRED_VERSION="3.10"
     
     if [ "$PYTHON_VERSION" != "unknown" ]; then
@@ -76,7 +63,7 @@ fi
 
 # Check Docker daemon
 if command -v docker &> /dev/null; then
-    if timeout 5 docker ps &> /dev/null 2>&1; then
+    if timeout 60 docker ps &> /dev/null; then
         echo -e "${GREEN}✓${NC} Docker daemon is running"
     else
         echo -e "${RED}✗${NC} Docker daemon is not running"
@@ -86,14 +73,14 @@ if command -v docker &> /dev/null; then
 fi
 
 # Check disk space
-AVAILABLE_SPACE=$(timeout 3 df /opt 2>/dev/null | awk 'NR==2 {print $4}' || echo "0")
+AVAILABLE_SPACE=$(df /opt 2>/dev/null | awk 'NR==2 {print $4}' || echo "0")
 REQUIRED_SPACE=$((1024 * 1024)) # 1GB in KB
 
 if [ "$AVAILABLE_SPACE" -gt "$REQUIRED_SPACE" ]; then
-    SPACE_FORMATTED=$(timeout 2 numfmt --to=iec-i --suffix=B $((AVAILABLE_SPACE * 1024)) 2>/dev/null || echo "${AVAILABLE_SPACE}KB")
+    SPACE_FORMATTED=$(numfmt --to=iec-i --suffix=B $((AVAILABLE_SPACE * 1024)) 2>/dev/null || echo "${AVAILABLE_SPACE}KB")
     echo -e "${GREEN}✓${NC} Sufficient disk space available ($SPACE_FORMATTED)"
 else
-    SPACE_FORMATTED=$(timeout 2 numfmt --to=iec-i --suffix=B $((AVAILABLE_SPACE * 1024)) 2>/dev/null || echo "${AVAILABLE_SPACE}KB")
+    SPACE_FORMATTED=$(numfmt --to=iec-i --suffix=B $((AVAILABLE_SPACE * 1024)) 2>/dev/null || echo "${AVAILABLE_SPACE}KB")
     echo -e "${YELLOW}⚠${NC} Low disk space: $SPACE_FORMATTED available"
     echo "  Recommended: 1GB+ free space in /opt"
 fi
@@ -181,13 +168,6 @@ if command -v getenforce &> /dev/null; then
     fi
 fi
 
-# Check for AppArmor (informational)
-if command -v aa-status &> /dev/null 2>&1; then
-    if aa-status --enabled 2>/dev/null; then
-        echo -e "${YELLOW}⚠${NC} AppArmor is active (may require additional configuration)"
-    fi
-fi
-
 # Check kernel version
 KERNEL_VERSION=$(uname -r | cut -d. -f1,2)
 KERNEL_MAJOR=$(echo $KERNEL_VERSION | cut -d. -f1)
@@ -199,7 +179,7 @@ fi
 
 # Check system memory
 TOTAL_MEM=$(free -m | awk 'NR==2 {print $2}')
-REQUIRED_MEM=2048  # 2GB minimum
+REQUIRED_MEM=1900  # A 2 GB server reports a little less
 if [ "$TOTAL_MEM" -ge "$REQUIRED_MEM" ]; then
     echo -e "${GREEN}✓${NC} System memory: ${TOTAL_MEM}MB (sufficient)"
 else
@@ -211,18 +191,6 @@ echo
 echo "================================"
 if [ ${#MISSING_DEPS[@]} -eq 0 ]; then
     echo -e "${GREEN}All required dependencies satisfied!${NC}"
-    if [ ${#OPTIONAL_MISSING[@]} -gt 0 ]; then
-        echo
-        echo "Optional dependencies missing:"
-        for dep in "${OPTIONAL_MISSING[@]}"; do
-            echo "  - $dep"
-        done
-        echo
-        echo "You can install these later for additional features:"
-        echo "  - node/npm: For frontend development and building"
-        echo "  - yq: For advanced YAML parsing in bash scripts"
-        echo "  - zip: For handover package creation"
-    fi
     exit 0
 else
     echo -e "${RED}Missing required dependencies:${NC}"
@@ -234,7 +202,7 @@ else
     echo
     echo "Ubuntu/Debian installation commands:"
     echo "  sudo apt update"
-    echo "  sudo apt install -y docker.io docker-compose python3 python3-pip nginx jq"
+    echo "  sudo apt install -y docker.io docker-compose python3 python3-pip python3-venv nginx jq zip curl cron"
     echo "  sudo systemctl start docker"
     echo "  sudo systemctl enable docker"
     exit 1

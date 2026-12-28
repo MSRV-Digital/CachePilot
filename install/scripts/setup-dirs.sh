@@ -58,8 +58,7 @@ create_dir() {
         chmod "$perms" "$dir"
         echo -e "${GREEN}✓${NC} Created $description: $dir (perms: $perms)"
     else
-        echo -e "${YELLOW}⚠${NC} Already exists $description: $dir"
-        # Still set permissions on existing directories
+        echo -e "${GREEN}✓${NC} Found $description: $dir"
         chmod "$perms" "$dir"
     fi
 }
@@ -67,24 +66,7 @@ create_dir() {
 # Load paths from configuration
 load_paths_from_config
 
-# Create main application directories (/opt/cachepilot)
-echo
-echo "Creating application directories in $BASE_DIR..."
-create_dir "$BASE_DIR" "base directory" 755
-create_dir "$BASE_DIR/cli" "CLI directory" 755
-create_dir "$BASE_DIR/cli/lib" "CLI libraries" 755
-create_dir "$BASE_DIR/api" "API directory" 755
-create_dir "$BASE_DIR/api/routes" "API routes" 755
-create_dir "$BASE_DIR/api/services" "API services" 755
-create_dir "$BASE_DIR/api/utils" "API utilities" 755
-create_dir "$BASE_DIR/api/middleware" "API middleware" 755
-create_dir "$BASE_DIR/frontend" "frontend directory" 755
-create_dir "$BASE_DIR/config" "configuration directory" 750
-create_dir "$BASE_DIR/install" "installation directory" 755
-create_dir "$BASE_DIR/install/scripts" "installation scripts" 755
-create_dir "$BASE_DIR/install/systemd" "systemd services" 755
-create_dir "$BASE_DIR/scripts" "utility scripts" 755
-create_dir "$BASE_DIR/docs" "documentation" 755
+chmod 750 "$BASE_DIR/config"
 
 # Create FHS-compliant configuration directory (/etc/cachepilot)
 echo
