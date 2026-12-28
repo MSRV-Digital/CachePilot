@@ -8,11 +8,15 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # The versions of Ubuntu 22.04, Debian 12 and Ubuntu 26.04
+        python: ["3.10", "3.11", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
       - run: pip install -r requirements-dev.txt
       - run: pytest tests/unit -q
       - run: shellcheck --severity=error cli/cachepilot cli/lib/*.sh scripts/*.sh install/*.sh install/scripts/*.sh tests/e2e/*.sh
