@@ -197,7 +197,7 @@ def test_alerts_notify_once_and_close_themselves(box, config):
     box.set_memory(1048576)
     box.bash("collect_all_metrics")
     assert all(alert["resolved"] and alert["resolved_at"] for alert in box.alerts())
-    assert json.loads(box.cli("alerts").stdout) == box.alerts()
+    assert json.loads(box.cli("alerts").stdout) == [alert for alert in box.alerts() if not alert["resolved"]]
 
 
 def test_alert_cleanup_keeps_open_and_recent_alerts(box):

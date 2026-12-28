@@ -513,7 +513,7 @@ Valid modes: tls-only, dual-mode, plain-only"
             ;;
         alerts)
             alert_init
-            alert_list
+            alert_list "" "" false
             ;;
         api)
             [[ $# -lt 1 ]] && error "Usage: cachepilot api <start|stop|restart|status|logs|key>"

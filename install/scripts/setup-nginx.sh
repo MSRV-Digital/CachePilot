@@ -95,7 +95,11 @@ EOF
 # Writes the site. With a certificate and key as arguments it serves HTTPS and
 # redirects HTTP, without them it serves HTTP only.
 write_site() {
-    local cert="${1:-}" key="${2:-}"
+    local cert="${1:-}" key="${2:-}" hsts=""
+    # Browsers then refuse HTTP for a year, so never with a self-signed certificate
+    if [[ "$cert" == /etc/letsencrypt/* ]]; then
+        hsts='add_header Strict-Transport-Security "max-age=31536000" always;'
+    fi
     local acme="    location /.well-known/acme-challenge/ {
         root /var/www/html;
         try_files \$uri =404;
@@ -142,6 +146,7 @@ $acme
     # File names in assets/ change with their content, so browsers can keep them
     location /assets/ {
         include $HEADERS_FILE;
+        $hsts
         add_header Cache-Control "public, max-age=31536000, immutable";
         access_log off;
         try_files \$uri =404;
@@ -149,6 +154,7 @@ $acme
     
     location / {
         include $HEADERS_FILE;
+        $hsts
         add_header Cache-Control "no-cache";
         try_files \$uri /index.html;
     }
