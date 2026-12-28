@@ -36,7 +36,8 @@ echo "  • Reduced memory overhead"
 echo ""
 echo -e "${YELLOW}Note: Changes require system reboot to take full effect${NC}"
 echo ""
-read -p "Apply system-level tuning? (y/N): " CONFIRM
+CONFIRM=y
+[ "${1:-}" = "--yes" ] || read -p "Apply system-level tuning? (y/N): " CONFIRM
 
 if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
     echo "Tuning cancelled."

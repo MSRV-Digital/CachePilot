@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Rate limit**: The client address now comes from `X-Real-IP` set by local nginx, because `X-Forwarded-For` can be invented by the client. Failed logins log the real address.
 
 ### Fixed
+- **No backups on minimal systems**: Debian 12 cloud images have no cron, so maintenance never ran. The installer now installs cron and logrotate, and stops if cron does not run.
+- **The API could not be installed on Ubuntu 22.04**: Current FastAPI needs Python 3.11. Python 3.10 now gets the last versions that support it.
+- **Running containers could count as stopped, and used ports as free**, when the server was busy.
+- **The installer reported success without a working API**, asked twice about network tuning, and offered a beta branch that does not exist.
 - **`upgrade.sh` stopped the API and ended**: Counters ended the script at the first tenant. The API now starts again whatever happens.
 - **No tenant could be created on a new server**: Nothing created the Docker network `cachepilot-net`.
 - **Uninstaller deleted everything after a failed backup**, and its archive could not be restored. It now backs up every tenant, checks the archive, and stops if anything fails.

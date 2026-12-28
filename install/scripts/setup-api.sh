@@ -12,6 +12,7 @@ set -e
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 RED='\033[0;31m'
+BLUE='\033[0;34m'
 NC='\033[0m'
 
 echo "Setting up CachePilot API..."
@@ -147,21 +148,14 @@ if [ -f "$SYSTEMD_SERVICE" ]; then
     systemctl enable cachepilot-api.service
     echo -e "${GREEN}✓${NC} Service installed"
     
-    read -p "Start service now? (Y/n): " REPLY
-    if [[ ! $REPLY =~ ^[Nn]$ ]]; then
-        systemctl restart cachepilot-api.service
-        sleep 2
-        if systemctl is-active --quiet cachepilot-api.service; then
-            echo -e "${GREEN}✓${NC} Service running"
-            echo ""
-            echo -e "${YELLOW}Note:${NC} API keys are cached for 30 seconds."
-            echo "      The initial API key is immediately available."
-            echo "      New keys generated later may need: cachepilot api restart"
-        else
-            echo -e "${RED}✗${NC} Service failed to start"
-            echo "Logs: journalctl -u cachepilot-api.service -n 50"
-        fi
+    systemctl restart cachepilot-api.service
+    sleep 2
+    if ! systemctl is-active --quiet cachepilot-api.service; then
+        echo -e "${RED}✗${NC} Service failed to start"
+        echo "Logs: journalctl -u cachepilot-api.service -n 50"
+        exit 1
     fi
+    echo -e "${GREEN}✓${NC} Service running"
 else
     echo -e "${RED}✗${NC} Service file not found"
     exit 1

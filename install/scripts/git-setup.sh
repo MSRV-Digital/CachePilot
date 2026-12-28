@@ -20,30 +20,8 @@ NC='\033[0m'
 GIT_REPO="https://github.com/MSRV-Digital/CachePilot.git"
 INSTALL_DIR="/opt/cachepilot"
 
-select_branch() {
-    echo ""
-    echo "Available branches:"
-    echo "  1) main    - Stable releases (recommended for production)"
-    echo "  2) develop - Beta versions (latest features, may be unstable)"
-    echo ""
-    read -p "Select branch [1]: " choice
-    
-    case $choice in
-        2)
-            echo "develop"
-            ;;
-        *)
-            echo "main"
-            ;;
-    esac
-}
-
 install_via_git() {
-    local branch="${1:-}"
-    
-    if [ -z "$branch" ]; then
-        branch=$(select_branch)
-    fi
+    local branch="${1:-main}"
     
     echo ""
     echo -e "${BLUE}Installing CachePilot from Git...${NC}"
@@ -225,7 +203,7 @@ show_git_info() {
     if [ "$changes" -gt 0 ]; then
         echo -e "${YELLOW}⚠${NC} Local changes: $changes file(s) modified"
         echo ""
-        git status --short | head -10
+        git status --short | head -10 || true
     else
         echo -e "${GREEN}✓${NC} No local changes"
     fi
@@ -240,7 +218,7 @@ show_git_info() {
     if [ -n "$remote" ] && [ "$current" != "$remote" ]; then
         echo -e "${BLUE}Updates available:${NC}"
         echo ""
-        git log --oneline HEAD..origin/$(git rev-parse --abbrev-ref HEAD) | head -5
+        git log --oneline -5 HEAD..origin/$(git rev-parse --abbrev-ref HEAD)
         echo ""
         echo "Run 'cachepilot system update' to update"
     else

@@ -65,7 +65,6 @@ sudo ./install/install.sh
 
 The installer will:
 - Clone repository to `/opt/cachepilot` (Git-based installation)
-- Prompt for branch selection: **main** (stable) or **develop** (beta)
 - Detect your system configuration
 - Install dependencies
 - Set up FHS-compliant directory structure
@@ -475,16 +474,6 @@ sudo cachepilot system rollback
 # View Git history
 cd /opt/cachepilot
 git log --oneline -10
-```
-
-### Switch Branches
-
-```bash
-# Switch between stable and beta
-cd /opt/cachepilot
-sudo git checkout develop  # Beta version
-sudo git checkout main     # Stable version
-sudo cachepilot system update
 ```
 
 For complete Git workflow documentation, see [GIT-WORKFLOW.md](GIT-WORKFLOW.md).

@@ -18,7 +18,6 @@ Starting with CachePilot v2.1.0, the system uses a Git-based deployment model:
 - **Installation**: Direct clone from GitHub to `/opt/cachepilot`
 - **Updates**: Simple `git pull` instead of file copying
 - **Rollback**: Git history enables easy version rollback
-- **Branch Management**: Switch between stable and beta versions
 
 ## Installation
 
@@ -30,9 +29,7 @@ The installation script automatically clones the repository:
 sudo bash install.sh
 ```
 
-During installation, you can choose:
-- **main** branch - Stable releases (recommended for production)
-- **develop** branch - Beta versions with latest features
+This installs the **main** branch, which holds the stable releases.
 
 ### Converting Existing Installation
 
@@ -86,7 +83,7 @@ For advanced users who want more control:
 
 ```bash
 cd /opt/cachepilot
-sudo git pull origin main  # or 'develop'
+sudo git pull origin main
 sudo bash install/scripts/setup-frontend.sh  # if frontend/ changed
 ```
 
@@ -135,18 +132,6 @@ sudo git checkout <commit-hash>
 sudo systemctl restart cachepilot-api
 ```
 
-### Switch Branches
-
-Switch between stable and beta:
-
-```bash
-cd /opt/cachepilot
-sudo git fetch origin
-sudo git checkout develop  # Switch to beta
-sudo git checkout main     # Switch to stable
-sudo cachepilot system update
-```
-
 ## Git Hooks
 
 CachePilot uses Git hooks for automation:
@@ -168,13 +153,6 @@ Hook location: `/opt/cachepilot/.git/hooks/post-merge`
 - Thoroughly tested
 - Tagged versions (v2.1.0, v2.2.0, etc.)
 - Recommended for production systems
-
-### Develop Branch (Beta)
-
-- Latest features and improvements
-- Beta testing phase
-- May have bugs or breaking changes
-- For testing and early adopters
 
 ### Tags
 
@@ -269,7 +247,6 @@ Test updates on a development system first:
 
 ```bash
 # On dev system
-sudo git checkout develop
 sudo cachepilot system update
 # Test functionality
 ```
@@ -373,8 +350,6 @@ A: Run `cachepilot version` or `cachepilot system info`.
 **Q: Can I use a specific version?**  
 A: Yes, checkout the tag: `git checkout v2.1.0`
 
-**Q: What's the difference between main and develop?**  
-A: main = stable releases, develop = beta/testing versions.
 
 ## Support
 

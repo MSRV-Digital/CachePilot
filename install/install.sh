@@ -59,28 +59,11 @@ fi
 
 echo ""
 
-echo -e "${BLUE}[0/10]${NC} Cloning CachePilot from Git..."
+echo -e "${BLUE}[1/13]${NC} Cloning CachePilot from Git..."
 
 # Use git-setup.sh to handle Git-based installation
 if [ -x "$SCRIPT_DIR/install/scripts/git-setup.sh" ]; then
-    # Select branch
-    echo ""
-    echo "Select installation branch:"
-    echo "  1) main    - Stable releases (recommended)"
-    echo "  2) develop - Beta versions"
-    read -p "Choice [1]: " BRANCH_CHOICE
-    
-    case $BRANCH_CHOICE in
-        2) GIT_BRANCH="develop" ;;
-        *) GIT_BRANCH="main" ;;
-    esac
-    
-    bash "$SCRIPT_DIR/install/scripts/git-setup.sh" install "$GIT_BRANCH"
-    
-    if [ $? -ne 0 ]; then
-        echo -e "${RED}Git installation failed${NC}"
-        exit 1
-    fi
+    bash "$SCRIPT_DIR/install/scripts/git-setup.sh" install main
     
     # Switch to the newly cloned installation directory
     SCRIPT_DIR="$INSTALL_DIR"
@@ -91,7 +74,7 @@ else
 fi
 echo ""
 
-echo -e "${BLUE}[0.5/10]${NC} Setting up configuration..."
+echo -e "${BLUE}[2/13]${NC} Setting up configuration..."
 
 mkdir -p "/etc/cachepilot"
 
@@ -106,16 +89,11 @@ chmod 755 "/etc/cachepilot"
 chmod 640 "/etc/cachepilot"/*.yaml 2>/dev/null || true
 echo -e "${GREEN}✓${NC} Permissions set"
 
-echo -e "${BLUE}[1/8]${NC} Installing system dependencies..."
+echo -e "${BLUE}[3/13]${NC} Installing system dependencies..."
 if [ -x "$SCRIPT_DIR/install/scripts/install-deps.sh" ]; then
     bash "$SCRIPT_DIR/install/scripts/install-deps.sh"
 else
     echo -e "${RED}Error: install-deps.sh not found${NC}"
-    exit 1
-fi
-
-if [ $? -ne 0 ]; then
-    echo -e "${RED}Dependency installation failed.${NC}"
     exit 1
 fi
 echo ""
@@ -125,7 +103,7 @@ if [ -x "$SCRIPT_DIR/install/scripts/check-deps.sh" ]; then
 fi
 echo ""
 
-echo -e "${BLUE}[2/8]${NC} Creating directory structure..."
+echo -e "${BLUE}[4/13]${NC} Creating directory structure..."
 if [ -x "$SCRIPT_DIR/install/scripts/setup-dirs.sh" ]; then
     bash "$SCRIPT_DIR/install/scripts/setup-dirs.sh"
 else
@@ -135,8 +113,8 @@ fi
 
 echo ""
 
-# Step 3: Set permissions (files already cloned from Git)
-echo -e "${BLUE}[3/8]${NC} Setting file permissions..."
+# Set permissions (files already cloned from Git)
+echo -e "${BLUE}[5/13]${NC} Setting file permissions..."
 
 chmod +x "$INSTALL_DIR/cli/cachepilot"
 chmod +x "$INSTALL_DIR/cli/lib"/*.sh 2>/dev/null || true
@@ -146,8 +124,8 @@ chmod +x "$INSTALL_DIR/install/scripts"/*.sh 2>/dev/null || true
 echo -e "${GREEN}✓${NC} Permissions set"
 echo ""
 
-# Step 4: Create symlink
-echo -e "${BLUE}[4/8]${NC} Creating system symlink..."
+# Create symlink
+echo -e "${BLUE}[6/13]${NC} Creating system symlink..."
 if [ -L /usr/local/bin/cachepilot ]; then
     rm /usr/local/bin/cachepilot
 fi
@@ -155,8 +133,8 @@ ln -sf "$INSTALL_DIR/cli/cachepilot" /usr/local/bin/cachepilot
 echo -e "${GREEN}✓${NC} Symlink created: /usr/local/bin/cachepilot → $INSTALL_DIR/cli/cachepilot"
 echo ""
 
-# Step 5: Initialize configuration
-echo -e "${BLUE}[5/8]${NC} Initializing configuration..."
+# Initialize configuration
+echo -e "${BLUE}[7/13]${NC} Initializing configuration..."
 
 if [ ! -f "/etc/cachepilot/system.yaml" ]; then
     echo -e "${RED}✗${NC} Configuration not found"
@@ -206,7 +184,7 @@ sed -i -e "s/^  internal_ip: .*/  internal_ip: $INTERNAL_IP/" \
 echo -e "${GREEN}✓${NC} Configuration updated"
 echo ""
 
-echo -e "${BLUE}[6/9]${NC} Setting up log rotation..."
+echo -e "${BLUE}[8/13]${NC} Setting up log rotation..."
 if [ -x "$INSTALL_DIR/install/scripts/setup-logrotate.sh" ]; then
     bash "$INSTALL_DIR/install/scripts/setup-logrotate.sh"
 else
@@ -215,8 +193,8 @@ else
 fi
 echo ""
 
-# Step 7: Setup cron jobs
-echo -e "${BLUE}[7/10]${NC} Setting up cron jobs..."
+# Setup cron jobs
+echo -e "${BLUE}[9/13]${NC} Setting up cron jobs..."
 if [ -x "$INSTALL_DIR/install/scripts/setup-cron.sh" ]; then
     bash "$INSTALL_DIR/install/scripts/setup-cron.sh"
 else
@@ -225,8 +203,8 @@ else
 fi
 echo ""
 
-# Step 7.5: Optional Network Tuning
-echo -e "${BLUE}[7.5/10]${NC} Network Performance Tuning (Optional)..."
+# Optional Network Tuning
+echo -e "${BLUE}[10/13]${NC} Network Performance Tuning (Optional)..."
 echo ""
 echo "Apply system-level network optimizations for maximum Redis performance?"
 echo "  • Higher connection capacity (65k connections)"
@@ -239,20 +217,17 @@ APPLY_TUNING=${APPLY_TUNING:-Y}
 
 if [[ "$APPLY_TUNING" =~ ^[Yy]$ ]]; then
     if [ -x "$INSTALL_DIR/install/scripts/setup-network-tuning.sh" ]; then
-        bash "$INSTALL_DIR/install/scripts/setup-network-tuning.sh"
-        TUNING_APPLIED=true
+        bash "$INSTALL_DIR/install/scripts/setup-network-tuning.sh" --yes
     else
         echo -e "${YELLOW}⚠${NC} Network tuning script not found, skipping"
-        TUNING_APPLIED=false
     fi
 else
     echo "Network tuning skipped (can be applied later with: sudo bash $INSTALL_DIR/install/scripts/setup-network-tuning.sh)"
-    TUNING_APPLIED=false
 fi
 echo ""
 
-# Step 8: Setup REST API
-echo -e "${BLUE}[8/10]${NC} REST API Setup..."
+# Setup REST API
+echo -e "${BLUE}[11/13]${NC} REST API Setup..."
 read -p "Install REST API? (Y/n): " INSTALL_API
 INSTALL_API=${INSTALL_API:-Y}
 
@@ -269,7 +244,7 @@ else
 fi
 echo ""
 
-echo -e "${BLUE}[9/10]${NC} Server Configuration..."
+echo -e "${BLUE}[12/13]${NC} Server Configuration..."
 
 SERVER_DOMAIN=$(ask_address "Domain or IP of the web interface" "${PUBLIC_IP/127.0.0.1/localhost}")
 
@@ -292,7 +267,7 @@ fi
 [ "$API_INSTALLED" = false ] || systemctl try-restart cachepilot-api.service
 echo ""
 
-echo -e "${BLUE}[10/10]${NC} Frontend Setup..."
+echo -e "${BLUE}[13/13]${NC} Frontend Setup..."
 
 read -p "Install Frontend with nginx? (Y/n): " INSTALL_FRONTEND
 INSTALL_FRONTEND=${INSTALL_FRONTEND:-Y}
@@ -316,6 +291,13 @@ else
     NGINX_INSTALLED=false
 fi
 echo ""
+
+if [ "$API_INSTALLED" = true ] && ! curl -fs -o /dev/null --retry 30 --retry-delay 1 --retry-connrefused \
+    http://127.0.0.1:8000/api/v1/health; then
+    echo -e "${RED}✗ The API does not answer, the installation is not complete${NC}"
+    echo "Logs: journalctl -u cachepilot-api.service -n 50"
+    exit 1
+fi
 
 echo "========================================"
 echo -e "${GREEN}✓ CachePilot v2.1.2-Beta Installed${NC}"

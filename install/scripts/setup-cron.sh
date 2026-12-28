@@ -55,14 +55,11 @@ EOF
 chmod 644 "$CRON_FILE"
 echo -e "${GREEN}✓${NC} Created cron configuration: $CRON_FILE"
 
-# Restart cron service
-if command -v systemctl &> /dev/null; then
-    systemctl reload cron 2>/dev/null || systemctl restart cron 2>/dev/null || true
-    echo -e "${GREEN}✓${NC} Reloaded cron service"
-else
-    service cron reload 2>/dev/null || service cron restart 2>/dev/null || true
-    echo -e "${GREEN}✓${NC} Restarted cron service"
+if ! systemctl enable --now cron; then
+    echo -e "${RED}✗${NC} The cron service does not run, so there would be no backups and renewals"
+    exit 1
 fi
+echo -e "${GREEN}✓${NC} Cron service is running"
 
 # Verify cron jobs
 echo

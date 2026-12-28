@@ -406,7 +406,9 @@ def test_handover_tls_settings_pass_hostname_check(tenant):
 
 def test_cron_runs_maintenance_for_real(tenant):
     name = tenant("plain-only")
-    sh("bash", "/opt/cachepilot/install/scripts/setup-cron.sh")
+    # The sandbox has no systemd
+    sh("bash", "-c", "systemctl() { service cron status || service cron start; }; export -f systemctl;"
+       " bash /opt/cachepilot/install/scripts/setup-cron.sh")
     lines = pathlib.Path("/etc/cron.d/cachepilot").read_text().splitlines()
     job = next(l for l in lines if "cron-maintenance.sh" in l).split(None, 5)
     log = job[5].split(">>")[1].split()[0]

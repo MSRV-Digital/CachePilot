@@ -17,30 +17,9 @@ RED='\033[0;31m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
-wait_for_apt_lock() {
-    local max_wait=300
-    local waited=0
-    local check_interval=5
-    local shown_details=false
-    
-    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || \
-          fuser /var/lib/dpkg/lock >/dev/null 2>&1 || \
-          fuser /var/cache/apt/archives/lock >/dev/null 2>&1; do
-        
-        [ $waited -eq 0 ] && echo -e "${YELLOW}⏳${NC} Waiting for package manager..."
-        
-        if [ $waited -ge $max_wait ]; then
-            echo -e "${RED}✗${NC} Timeout (${max_wait}s)"
-            return 1
-        fi
-        
-        sleep $check_interval
-        waited=$((waited + check_interval))
-        [ $((waited % 30)) -eq 0 ] && echo "  Waiting... (${waited}s)"
-    done
-    
-    [ $waited -gt 0 ] && echo -e "${GREEN}✓${NC} Lock released (${waited}s)"
-    return 0
+install_package() {
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y "$1"
 }
 
 echo "Setting up nginx..."
@@ -54,8 +33,7 @@ SERVER_NAME="${1:-}"
 ENABLE_SSL="${2:-}"
 
 if ! command -v nginx &> /dev/null; then
-    wait_for_apt_lock || exit 1
-    apt-get update -qq && apt-get install -y nginx
+    install_package nginx
     echo -e "${GREEN}✓${NC} nginx installed"
 fi
 
@@ -246,8 +224,7 @@ else
         self_signed_site
     else
         if ! command -v certbot &> /dev/null; then
-            wait_for_apt_lock || exit 1
-            apt-get update -qq && apt-get install -y certbot
+            install_package certbot
         fi
         
         # Let's Encrypt checks the domain over HTTP

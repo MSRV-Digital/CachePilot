@@ -40,12 +40,14 @@ check_command() {
 echo "Required Dependencies:"
 check_command "docker" "true" "20.10"
 check_command "docker-compose" "true" ""
-check_command "python3" "true" "3.9"
+check_command "python3" "true" "3.10"
 check_command "pip3" "true" ""
 check_command "openssl" "true" "1.1"
 check_command "nginx" "true" "1.18"
 check_command "jq" "true" "1.6"
 check_command "systemctl" "true" ""
+# Not by check_command, some versions of crontab replace the jobs when called wrongly
+command -v crontab > /dev/null || MISSING_DEPS+=("cron")
 
 echo
 echo "Optional Dependencies:"
@@ -60,14 +62,14 @@ echo
 # Check Python version
 if command -v python3 &> /dev/null; then
     PYTHON_VERSION=$(timeout 3 python3 -c 'import sys; print(".".join(map(str, sys.version_info[:2])))' 2>/dev/null || echo "unknown")
-    REQUIRED_VERSION="3.9"
+    REQUIRED_VERSION="3.10"
     
     if [ "$PYTHON_VERSION" != "unknown" ]; then
         if [ "$(printf '%s\n' "$REQUIRED_VERSION" "$PYTHON_VERSION" | sort -V | head -n1)" = "$REQUIRED_VERSION" ]; then
             echo -e "${GREEN}✓${NC} Python version $PYTHON_VERSION >= $REQUIRED_VERSION"
         else
             echo -e "${RED}✗${NC} Python version $PYTHON_VERSION < $REQUIRED_VERSION"
-            MISSING_DEPS+=("python3>=3.9")
+            MISSING_DEPS+=("python3>=3.10")
         fi
     fi
 fi
@@ -138,16 +140,6 @@ else
     echo -e "${YELLOW}⚠${NC} Cannot detect OS version"
 fi
 
-# Check for existing installations
-echo
-echo "Existing Installation Check:"
-if [ -d "/opt/cachepilot" ]; then
-    echo -e "${YELLOW}⚠${NC} Existing installation found at /opt/cachepilot"
-    echo "  Backup recommended before proceeding"
-else
-    echo -e "${GREEN}✓${NC} No existing installation detected"
-fi
-
 # Check for port conflicts
 echo
 echo "Port Availability Check:"
@@ -155,7 +147,8 @@ PORTS_TO_CHECK=(80 443 8000)
 PORT_CONFLICTS=()
 
 for port in "${PORTS_TO_CHECK[@]}"; do
-    if ss -tuln 2>/dev/null | grep -q ":$port " || netstat -tuln 2>/dev/null | grep -q ":$port "; then
+    # nginx and the API are part of CachePilot
+    if ss -Htlnp "sport = :$port" 2>/dev/null | grep -qvE '"(nginx|uvicorn)"'; then
         echo -e "${YELLOW}⚠${NC} Port $port is already in use"
         PORT_CONFLICTS+=($port)
     else

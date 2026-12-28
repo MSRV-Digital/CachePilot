@@ -169,7 +169,6 @@ CachePilot v2.1.2+ uses **Git-based deployment** for easier updates and version 
    
    The installer will:
    - Clone the repository to `/opt/cachepilot` (permanent Git-based installation)
-   - Select branch: **main** (stable) or **develop** (beta)
    - Check dependencies and install missing packages
    - Set up FHS-compliant directory structure
    - Configure network settings (prompts for IPs)
@@ -193,7 +192,6 @@ CachePilot v2.1.2+ uses **Git-based deployment** for easier updates and version 
 **New in v2.1.2:** Git-based installation enables:
 - One-command updates: `sudo cachepilot system update`
 - Easy rollback: `sudo cachepilot system rollback`
-- Branch switching: stable ↔ beta
 - Version tracking with Git history
 
 **Note:** The initial clone in `/tmp` is temporary and only used to run the installer. The installer creates the permanent Git-based installation in `/opt/cachepilot`.
